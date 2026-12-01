@@ -11,8 +11,14 @@ import {
   type OrderDraft,
 } from "@/lib/mock-commerce";
 import { hastonApi, type CartItem, type RazorpayOrderResponse } from "@/lib/haston-api";
-import { ApiError } from "@/lib/api-client";
+import { ApiError, apiRequest } from "@/lib/api-client";
 import { loadRazorpayCheckout } from "@/lib/payment/razorpay-loader";
+import {
+  buildRazorpayOrderBody,
+  InvalidRazorpayCartError,
+  mapExpectedCart,
+  RAZORPAY_ORDER_ENDPOINT,
+} from "@/lib/razorpay-order-request";
 import { useHastonCart } from "@/hooks/use-haston-cart";
 import { LuxeButton } from "@/components/ui-haston/LuxeButton";
 
@@ -259,6 +265,7 @@ function Payment() {
         return;
       }
 
+      const expectedCart = mapExpectedCart(cartBeforeOrder.data.items);
       const paymentAttemptKey =
         activeDraft.paymentAttemptKey || createPaymentAttemptKey(activeDraft.idempotencyKey);
       const shouldPersistAttempt =
@@ -274,11 +281,21 @@ function Payment() {
         setDraft(attemptDraft);
       }
 
-      const order: RazorpayOrderResponse = await hastonApi.razorpayOrder({
+      const orderBody = buildRazorpayOrderBody({
         idempotencyKey: activeDraft.idempotencyKey,
         paymentAttemptKey,
-        ...(couponCode ? { couponCode } : {}),
+        expectedCart,
+        shippingAddress: activeDraft.shippingAddress || {},
+        billingAddress: activeDraft.billingAddress || activeDraft.shippingAddress || {},
+        couponCode,
       });
+      const order: RazorpayOrderResponse = await apiRequest<RazorpayOrderResponse>(
+        RAZORPAY_ORDER_ENDPOINT,
+        {
+          method: "POST",
+          body: JSON.stringify(orderBody),
+        },
+      );
       const nextDraft: OrderDraft = {
         ...attemptDraft,
         paymentMethod: "razorpay",
@@ -334,10 +351,11 @@ function Payment() {
               razorpay_payment_id: response.razorpay_payment_id,
               razorpay_order_id: response.razorpay_order_id,
               razorpay_signature: response.razorpay_signature,
+              ...(couponCode ? { couponCode } : {}),
               shippingAddress: activeDraft.shippingAddress || {},
-              billingAddress: activeDraft.shippingAddress || {},
+              billingAddress: activeDraft.billingAddress || activeDraft.shippingAddress || {},
             });
-            if (result.success && result.paymentStatus === "AUTHORIZED") {
+            if (result.success && result.paymentStatus === "CAPTURED" && result.orderId) {
               window.location.assign(`/order-confirmation?orderId=${result.orderId}`);
               return;
             }
@@ -413,7 +431,7 @@ function Payment() {
             <div className="mt-6 border-t border-border pt-5 text-sm">
               <div className="flex justify-between"><span className="text-muted-foreground">Payment amount</span><span className="font-medium">{displayTotal}</span></div>
               <div className="mt-2 flex justify-between"><span className="text-muted-foreground">Currency</span><span>{paymentOrder?.currency || totalsQuery.data.currency}</span></div>
-              {draft.shippingAddress && <div className="mt-4 border-t border-border pt-4"><p className="text-[10px] uppercase tracking-[0.24em] text-muted-foreground">Shipping to</p><p className="mt-2 text-sm">{draft.shippingAddress.firstName} {draft.shippingAddress.lastName}</p><p className="mt-1 text-sm text-muted-foreground">{draft.shippingAddress.address}, {draft.shippingAddress.city}, {draft.shippingAddress.postalCode}, {draft.shippingAddress.country}</p></div>}
+              {draft.shippingAddress && <div className="mt-4 border-t border-border pt-4"><p className="text-[10px] uppercase tracking-[0.24em] text-muted-foreground">Shipping to</p><p className="mt-2 text-sm">{draft.shippingAddress.name}</p><p className="mt-1 text-sm text-muted-foreground">{draft.shippingAddress.line1}, {draft.shippingAddress.city}, {draft.shippingAddress.state}, {draft.shippingAddress.postalCode}, {draft.shippingAddress.country}</p></div>}
             </div>
           </div>
 
@@ -490,6 +508,7 @@ function formatBackendAmount(amount: number, currency: string) {
 }
 
 function getPaymentError(error: unknown) {
+  if (error instanceof InvalidRazorpayCartError) return error.message;
   if (error instanceof ApiError) {
     if (error.status === 409) return error.message.includes("Cart total no longer matches") ? "Your cart amount changed. Please restart checkout before trying again." : "This payment attempt cannot continue. Please restart checkout and try again.";
     if (error.status === 401) return "Your session expired. Please sign in and try again.";

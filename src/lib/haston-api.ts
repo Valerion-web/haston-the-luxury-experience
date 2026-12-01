@@ -249,9 +249,11 @@ export type RazorpayOrderResponse = {
   receipt: string;
 };
 export type RazorpayVerifyResponse = {
-  success: true;
-  orderId: number;
-  paymentStatus: "AUTHORIZED";
+  success: boolean;
+  orderId?: number;
+  paymentStatus: "AUTHORIZED" | "CAPTURED";
+  capturePending?: boolean;
+  message?: string;
 };
 export type AdminOrderResponse = OrderResponse & {
   user?: { id: number; name?: string | null; email?: string | null; role?: string } | null;
