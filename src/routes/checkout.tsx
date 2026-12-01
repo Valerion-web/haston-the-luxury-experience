@@ -38,8 +38,10 @@ function Checkout() {
     email: session?.email || "",
     firstName: "",
     lastName: "",
+    phone: "",
     address: "",
     city: "",
+    state: "",
     postalCode: "",
     country: "",
   });
@@ -206,6 +208,13 @@ function Checkout() {
                     error={errors.email}
                     onChange={(value) => setDetails({ ...details, email: value })}
                   />
+                  <Field
+                    label="Phone"
+                    placeholder="10-digit mobile number"
+                    value={details.phone}
+                    error={errors.phone}
+                    onChange={(value) => setDetails({ ...details, phone: value })}
+                  />
                   <div className="grid gap-4 sm:grid-cols-2">
                     <Field
                       label="First name"
@@ -226,12 +235,18 @@ function Checkout() {
                     error={errors.address}
                     onChange={(value) => setDetails({ ...details, address: value })}
                   />
-                  <div className="grid gap-4 sm:grid-cols-3">
+                  <div className="grid gap-4 sm:grid-cols-2">
                     <Field
                       label="City"
                       value={details.city}
                       error={errors.city}
                       onChange={(value) => setDetails({ ...details, city: value })}
+                    />
+                    <Field
+                      label="State"
+                      value={details.state}
+                      error={errors.state}
+                      onChange={(value) => setDetails({ ...details, state: value })}
                     />
                     <Field
                       label="Postal code"
@@ -305,10 +320,21 @@ function Checkout() {
                   const nextErrors = validateDetails(details);
                   setErrors(nextErrors);
                   if (Object.keys(nextErrors).length > 0 || cannotContinueToPayment) return;
+                  const address = {
+                    name: `${details.firstName.trim()} ${details.lastName.trim()}`,
+                    phone: details.phone.trim(),
+                    line1: details.address.trim(),
+                    city: details.city.trim(),
+                    state: details.state.trim(),
+                    postalCode: details.postalCode.trim(),
+                    country: details.country.trim(),
+                    email: details.email.trim(),
+                  };
                   saveCheckoutDraft({
                     idempotencyKey: createCheckoutIdempotencyKey(),
                     paymentMethod: "razorpay",
-                    shippingAddress: details,
+                    shippingAddress: address,
+                    billingAddress: address,
                     ...(couponTotals && appliedCouponCode
                       ? { couponCode: appliedCouponCode.trim() }
                       : {}),
@@ -476,10 +502,13 @@ function validateDetails(details: Record<string, string>) {
   const errors: Partial<Record<keyof typeof details, string>> = {};
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(details.email.trim()))
     errors.email = "Enter a valid email address.";
+  if (!/^(?:91)?[6-9]\d{9}$/.test(details.phone.replace(/\D/g, "")))
+    errors.phone = "Enter a valid 10-digit mobile number.";
   if (!details.firstName.trim()) errors.firstName = "First name is required.";
   if (!details.lastName.trim()) errors.lastName = "Last name is required.";
   if (!details.address.trim()) errors.address = "Address is required.";
   if (!details.city.trim()) errors.city = "City is required.";
+  if (details.state.trim().length < 2) errors.state = "Enter a valid state.";
   if (!/^\d{5,6}(-\d{4})?$/.test(details.postalCode.trim()))
     errors.postalCode = "Enter a valid postal code.";
   if (!details.country.trim()) errors.country = "Country is required.";

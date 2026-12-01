@@ -8,6 +8,7 @@ export type OrderDraft = {
   paymentRecoveryState?: "restart_checkout" | "verification_unresolved";
   paymentMethod: PaymentMethod;
   shippingAddress?: Record<string, string>;
+  billingAddress?: Record<string, string>;
   paymentId?: number;
   razorpayOrderId?: string;
 };
