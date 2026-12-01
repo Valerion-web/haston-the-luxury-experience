@@ -347,6 +347,8 @@ function Payment() {
           setPaymentState("verifying");
           try {
             const result = await hastonApi.razorpayVerify({
+              idempotencyKey: activeDraft.idempotencyKey,
+              paymentAttemptKey,
               paymentId: order.paymentId,
               razorpay_payment_id: response.razorpay_payment_id,
               razorpay_order_id: response.razorpay_order_id,
@@ -355,7 +357,13 @@ function Payment() {
               shippingAddress: activeDraft.shippingAddress || {},
               billingAddress: activeDraft.billingAddress || activeDraft.shippingAddress || {},
             });
-            if (result.success && result.paymentStatus === "CAPTURED" && result.orderId) {
+            if (
+              result.success === true &&
+              typeof result.orderId === "number" &&
+              Number.isSafeInteger(result.orderId) &&
+              result.orderId > 0 &&
+              (result.paymentStatus === "AUTHORIZED" || result.paymentStatus === "CAPTURED")
+            ) {
               window.location.assign(`/order-confirmation?orderId=${result.orderId}`);
               return;
             }
