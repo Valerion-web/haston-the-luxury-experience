@@ -401,6 +401,8 @@ export const hastonApi = {
       body: JSON.stringify(body),
     }),
   razorpayVerify: (body: {
+    idempotencyKey: string;
+    paymentAttemptKey: string;
     paymentId: number;
     razorpay_payment_id: string;
     razorpay_order_id: string;
