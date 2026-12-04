@@ -84,6 +84,10 @@ export type Product = {
   category: string;
   price: number;
   compareAt?: number;
+  material?: string | null;
+  fitting?: string | null;
+  discountPercent?: number | null;
+  createdAt?: string | null;
   image: string;
   hoverImage: string;
   colors: { name: string; hex: string }[];
@@ -98,6 +102,7 @@ export type Product = {
     sku?: string;
     size?: string | null;
     color?: string | null;
+    colorCode?: string | null;
     quantityOnHand?: number;
   }[];
 };
