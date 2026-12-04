@@ -1,10 +1,14 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Check, Truck, User } from "lucide-react";
 import { inr } from "@/lib/haston-data";
 import { LuxeButton } from "@/components/ui-haston/LuxeButton";
-import { createCheckoutIdempotencyKey, saveCheckoutDraft } from "@/lib/mock-commerce";
+import {
+  createCheckoutIdempotencyKey,
+  readCheckoutDraft,
+  saveCheckoutDraft,
+} from "@/lib/mock-commerce";
 import { useHastonCart } from "@/hooks/use-haston-cart";
 import { useHastonSession } from "@/hooks/use-haston-session";
 import { ApiError } from "@/lib/api-client";
@@ -13,6 +17,16 @@ import { hastonApi } from "@/lib/haston-api";
 import { useQuery } from "@tanstack/react-query";
 import { CouponSuggestions } from "@/components/checkout/CouponSuggestions";
 import { consumeCheckoutCouponSuggestion } from "@/lib/mock-commerce";
+import {
+  buildCheckoutAddressSnapshot,
+  buildSavedAddressInput,
+  CheckoutDefaultAddressConflictError,
+  fillUntouchedCheckoutAddressFields,
+  mapSavedAddressToCheckout,
+  restoreCheckoutAddressDraft,
+  saveCheckoutAddressAsDefault,
+  type CheckoutAddressDetails,
+} from "@/lib/checkout-address";
 
 export const Route = createFileRoute("/checkout")({
   head: () => ({
@@ -34,18 +48,24 @@ function Checkout() {
   const navigate = useNavigate();
   const { items: cartItems, isLoading, error } = useHastonCart();
   const [step, setStep] = useState(0);
-  const [details, setDetails] = useState({
-    email: session?.email || "",
-    firstName: "",
-    lastName: "",
-    phone: "",
-    address: "",
-    city: "",
-    state: "",
-    postalCode: "",
-    country: "",
+  const [details, setDetails] = useState(() => {
+    const draft = readCheckoutDraft();
+    return restoreCheckoutAddressDraft(
+      draft?.shippingAddress ?? draft?.billingAddress,
+      draft?.shippingAddress?.email ?? draft?.billingAddress?.email ?? session?.email ?? "",
+    );
   });
   const [errors, setErrors] = useState<Partial<Record<keyof typeof details, string>>>({});
+  const editedFields = useRef(new Set<keyof CheckoutAddressDetails>());
+  const editedEmail = useRef(false);
+  const autofilledAddressIds = useRef(new Set<number>());
+  const addressSaveInFlight = useRef(false);
+  const [saveAsDefault, setSaveAsDefault] = useState(false);
+  const [updateSavedDefault, setUpdateSavedDefault] = useState(false);
+  const [defaultAddressConflict, setDefaultAddressConflict] = useState(false);
+  const [addressLabel, setAddressLabel] = useState("Home");
+  const [isSavingAddress, setIsSavingAddress] = useState(false);
+  const [addressSaveError, setAddressSaveError] = useState<string | null>(null);
   const [couponInput, setCouponInput] = useState("");
   const [appliedCouponCode, setAppliedCouponCode] = useState<string | null>(null);
   const [couponValidationAttempt, setCouponValidationAttempt] = useState(0);
@@ -72,6 +92,12 @@ function Checkout() {
     .sort()
     .join(",");
   const checkoutEnabled = Boolean(session) && !isLoading && !error && items.length > 0;
+  const addressesQuery = useQuery({
+    queryKey: ["haston", "addresses", session?.id],
+    queryFn: hastonApi.addresses,
+    enabled: Boolean(session),
+  });
+  const defaultAddress = addressesQuery.data?.find((address) => address.isDefault);
   const totalsQuery = useQuery({
     queryKey: ["haston", "checkout-validation", cartKey],
     queryFn: () => hastonApi.validateCheckout(),
@@ -114,13 +140,89 @@ function Checkout() {
     setCouponValidationAttempt((attempt) => attempt + 1);
   };
 
+  const updateDetail = (field: keyof typeof details, value: string) => {
+    if (field === "email") editedEmail.current = true;
+    else editedFields.current.add(field);
+    setDetails((current) => ({ ...current, [field]: value }));
+    setErrors((current) => ({ ...current, [field]: undefined }));
+    setAddressSaveError(null);
+  };
+
+  const continueToPayment = async () => {
+    if (addressSaveInFlight.current) return;
+
+    const nextErrors = validateDetails(details);
+    setErrors(nextErrors);
+    if (Object.keys(nextErrors).length > 0 || cannotContinueToPayment) return;
+
+    if (updateSavedDefault || (saveAsDefault && !defaultAddressConflict)) {
+      if (saveAsDefault && !addressLabel.trim()) {
+        setAddressSaveError("Enter a label for this saved address.");
+        return;
+      }
+
+      addressSaveInFlight.current = true;
+      setIsSavingAddress(true);
+      setAddressSaveError(null);
+      try {
+        await saveCheckoutAddressAsDefault(
+          hastonApi,
+          buildSavedAddressInput(details, addressLabel),
+          updateSavedDefault,
+        );
+      } catch (saveError) {
+        if (saveError instanceof CheckoutDefaultAddressConflictError) {
+          setDefaultAddressConflict(true);
+          setSaveAsDefault(false);
+          setUpdateSavedDefault(false);
+          setAddressSaveError(null);
+          return;
+        }
+        setAddressSaveError(
+          saveError instanceof Error
+            ? saveError.message
+            : "Unable to save this address. Please try again.",
+        );
+        return;
+      } finally {
+        addressSaveInFlight.current = false;
+        setIsSavingAddress(false);
+      }
+    }
+
+    const address = buildCheckoutAddressSnapshot(details, details.email);
+    saveCheckoutDraft({
+      idempotencyKey: createCheckoutIdempotencyKey(),
+      paymentMethod: "razorpay",
+      shippingAddress: address,
+      billingAddress: address,
+      ...(couponTotals && appliedCouponCode
+        ? { couponCode: appliedCouponCode.trim() }
+        : {}),
+    });
+    window.location.assign("/payment");
+  };
+
   useEffect(() => {
     if (!session) {
       void navigate({ to: "/login", replace: true });
       return;
     }
-    setDetails((current) => ({ ...current, email: current.email || session.email || "" }));
+    if (!editedEmail.current) {
+      setDetails((current) => ({ ...current, email: current.email || session.email || "" }));
+    }
   }, [navigate, session]);
+
+  useEffect(() => {
+    if (!addressesQuery.isSuccess || !defaultAddress) return;
+    if (autofilledAddressIds.current.has(defaultAddress.id)) return;
+
+    autofilledAddressIds.current.add(defaultAddress.id);
+    const mappedAddress = mapSavedAddressToCheckout(defaultAddress, session?.name);
+    setDetails((current) =>
+      fillUntouchedCheckoutAddressFields(current, mappedAddress, editedFields.current),
+    );
+  }, [addressesQuery.isSuccess, defaultAddress, session?.name]);
 
   useEffect(() => {
     if (error instanceof ApiError && error.status === 401) {
@@ -128,6 +230,13 @@ function Checkout() {
       void navigate({ to: "/login", replace: true });
     }
   }, [error, navigate]);
+
+  useEffect(() => {
+    if (addressesQuery.error instanceof ApiError && addressesQuery.error.status === 401) {
+      clearSession();
+      void navigate({ to: "/login", replace: true });
+    }
+  }, [addressesQuery.error, navigate]);
 
   useEffect(() => {
     const suggestedCode = consumeCheckoutCouponSuggestion();
@@ -206,61 +315,130 @@ function Checkout() {
                     placeholder="your@email.com"
                     value={details.email}
                     error={errors.email}
-                    onChange={(value) => setDetails({ ...details, email: value })}
+                    onChange={(value) => updateDetail("email", value)}
                   />
                   <Field
                     label="Phone"
                     placeholder="10-digit mobile number"
                     value={details.phone}
                     error={errors.phone}
-                    onChange={(value) => setDetails({ ...details, phone: value })}
+                    onChange={(value) => updateDetail("phone", value)}
                   />
                   <div className="grid gap-4 sm:grid-cols-2">
                     <Field
                       label="First name"
                       value={details.firstName}
                       error={errors.firstName}
-                      onChange={(value) => setDetails({ ...details, firstName: value })}
+                      onChange={(value) => updateDetail("firstName", value)}
                     />
                     <Field
                       label="Last name"
                       value={details.lastName}
                       error={errors.lastName}
-                      onChange={(value) => setDetails({ ...details, lastName: value })}
+                      onChange={(value) => updateDetail("lastName", value)}
                     />
                   </div>
                   <Field
                     label="Address"
                     value={details.address}
                     error={errors.address}
-                    onChange={(value) => setDetails({ ...details, address: value })}
+                    onChange={(value) => updateDetail("address", value)}
+                  />
+                  <Field
+                    label="Address line 2 (optional)"
+                    value={details.line2}
+                    onChange={(value) => updateDetail("line2", value)}
                   />
                   <div className="grid gap-4 sm:grid-cols-2">
                     <Field
                       label="City"
                       value={details.city}
                       error={errors.city}
-                      onChange={(value) => setDetails({ ...details, city: value })}
+                      onChange={(value) => updateDetail("city", value)}
                     />
                     <Field
                       label="State"
                       value={details.state}
                       error={errors.state}
-                      onChange={(value) => setDetails({ ...details, state: value })}
+                      onChange={(value) => updateDetail("state", value)}
                     />
                     <Field
                       label="Postal code"
                       value={details.postalCode}
                       error={errors.postalCode}
-                      onChange={(value) => setDetails({ ...details, postalCode: value })}
+                      onChange={(value) => updateDetail("postalCode", value)}
                     />
                     <Field
                       label="Country"
                       value={details.country}
                       error={errors.country}
-                      onChange={(value) => setDetails({ ...details, country: value })}
+                      onChange={(value) => updateDetail("country", value)}
                     />
                   </div>
+                  {addressesQuery.isLoading && (
+                    <p role="status" className="text-xs text-muted-foreground">
+                      Checking for saved addresses...
+                    </p>
+                  )}
+                  {addressesQuery.isError && (
+                    <div className="space-y-2" role="alert">
+                      <p className="text-xs text-destructive">
+                        Saved addresses could not be loaded. You can still check out; retry to enable saved-address options.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => void addressesQuery.refetch()}
+                        className="text-[10px] uppercase tracking-[0.2em] underline underline-offset-4"
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  )}
+                  {!defaultAddressConflict && addressesQuery.isSuccess && defaultAddress && (
+                    <div className="space-y-2 rounded-md border border-border bg-card p-4">
+                      <p className="text-xs text-muted-foreground">
+                        Your default saved address is prefilled in blank fields. Changes apply to this order only unless you choose to update it.
+                      </p>
+                      <label className="flex items-start gap-3 text-xs leading-relaxed">
+                        <input
+                          type="checkbox"
+                          checked={updateSavedDefault}
+                          onChange={(event) => {
+                            setUpdateSavedDefault(event.target.checked);
+                            setAddressSaveError(null);
+                          }}
+                          className="mt-0.5 accent-primary"
+                        />
+                        <span>Update my saved default address for future orders.</span>
+                      </label>
+                    </div>
+                  )}
+                  {!defaultAddressConflict && addressesQuery.isSuccess && !defaultAddress && (
+                    <div className="space-y-3 rounded-md border border-border bg-card p-4">
+                      <label className="flex items-start gap-3 text-xs leading-relaxed">
+                        <input
+                          type="checkbox"
+                          checked={saveAsDefault}
+                          onChange={(event) => {
+                            setSaveAsDefault(event.target.checked);
+                            setAddressSaveError(null);
+                          }}
+                          className="mt-0.5 accent-primary"
+                        />
+                        <span>Save this address as my default for future orders.</span>
+                      </label>
+                      {saveAsDefault && (
+                        <Field
+                          label="Address label"
+                          value={addressLabel}
+                          onChange={(value) => {
+                            setAddressLabel(value);
+                            setAddressSaveError(null);
+                          }}
+                        />
+                      )}
+                    </div>
+                  )}
                 </>
               )}
               {step === 1 && (
@@ -295,6 +473,35 @@ function Checkout() {
             </motion.div>
           </AnimatePresence>
 
+          {defaultAddressConflict && (
+            <div
+              role="alert"
+              className="mt-4 space-y-3 rounded-md border border-border bg-card p-4"
+            >
+              <p className="text-xs text-muted-foreground">
+                A default saved address now exists. Your checkout details are unchanged. You can continue with this order only, or explicitly choose to update the saved default.
+              </p>
+              <label className="flex items-start gap-3 text-xs leading-relaxed">
+                <input
+                  type="checkbox"
+                  checked={updateSavedDefault}
+                  onChange={(event) => {
+                    setUpdateSavedDefault(event.target.checked);
+                    setAddressSaveError(null);
+                  }}
+                  className="mt-0.5 accent-primary"
+                />
+                <span>Update the existing default with my checkout details.</span>
+              </label>
+            </div>
+          )}
+
+          {addressSaveError && (
+            <p role="alert" className="mt-4 text-xs text-destructive">
+              {addressSaveError}
+            </p>
+          )}
+
           <div className="mt-6 flex items-center justify-between">
             <button
               onClick={() => setStep(Math.max(0, step - 1))}
@@ -316,35 +523,11 @@ function Checkout() {
               </LuxeButton>
             ) : (
               <LuxeButton
-                onClick={() => {
-                  const nextErrors = validateDetails(details);
-                  setErrors(nextErrors);
-                  if (Object.keys(nextErrors).length > 0 || cannotContinueToPayment) return;
-                  const address = {
-                    name: `${details.firstName.trim()} ${details.lastName.trim()}`,
-                    phone: details.phone.trim(),
-                    line1: details.address.trim(),
-                    city: details.city.trim(),
-                    state: details.state.trim(),
-                    postalCode: details.postalCode.trim(),
-                    country: details.country.trim(),
-                    email: details.email.trim(),
-                  };
-                  saveCheckoutDraft({
-                    idempotencyKey: createCheckoutIdempotencyKey(),
-                    paymentMethod: "razorpay",
-                    shippingAddress: address,
-                    billingAddress: address,
-                    ...(couponTotals && appliedCouponCode
-                      ? { couponCode: appliedCouponCode.trim() }
-                      : {}),
-                  });
-                  window.location.assign("/payment");
-                }}
-                disabled={cannotContinueToPayment}
+                onClick={() => void continueToPayment()}
+                disabled={cannotContinueToPayment || isSavingAddress}
                 arrow
               >
-                Continue to payment
+                {isSavingAddress ? "Saving address..." : "Continue to payment"}
               </LuxeButton>
             )}
           </div>
