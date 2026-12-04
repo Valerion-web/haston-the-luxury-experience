@@ -11,6 +11,10 @@ export type BackendProduct = {
   imagesList?: Array<{ url: string; sortOrder?: number }>;
   image?: string | null;
   hoverImage?: string | null;
+  material?: string | null;
+  fitting?: string | null;
+  discountPercent?: number | null;
+  createdAt?: string | null;
   sizes?: string[];
   colors?: string[];
   colorOptions?: Array<{ name: string; code: string }>;
@@ -21,6 +25,7 @@ export type BackendProduct = {
     sku: string;
     size?: string | null;
     color?: string | null;
+    colorCode?: string | null;
     quantityOnHand: number;
     priceOverride?: number | null;
   }>;
@@ -171,6 +176,10 @@ export const mapProduct = (product: BackendProduct): Product => ({
     ? product.colorOptions.map(({ name, code }) => ({ name, hex: code }))
     : (product.colors || []).map((name) => ({ name, hex: colorHex[name] || "#888888" })),
   sizes: product.sizes || [],
+  material: product.material,
+  fitting: product.fitting,
+  discountPercent: product.discountPercent,
+  createdAt: product.createdAt,
   isNew: product.tags?.includes("new"),
   isBestseller: product.tags?.includes("bestseller"),
   description: product.description || "",
