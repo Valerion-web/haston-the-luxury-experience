@@ -34,11 +34,7 @@ const editorial = [
 
 function CollectionsIndex() {
   const { data: categories = [], isLoading, error } = useHastonCategories();
-  const overviewCategories = categories.filter(
-    (category) =>
-      category.parentId === null &&
-      categories.some((child) => child.parentId === category.id),
-  );
+  const overviewCategories = categories.filter((category) => category.parentId === null);
 
   return (
     <>
@@ -90,7 +86,9 @@ function CollectionsIndex() {
         {isLoading ? (
           <p className="mt-6 text-sm text-muted-foreground">Loading categories...</p>
         ) : error ? (
-          <p role="alert" className="mt-6 text-sm text-destructive">Unable to load categories.</p>
+          <p role="alert" className="mt-6 text-sm text-destructive">
+            Unable to load categories.
+          </p>
         ) : (
           <div className="mt-6 grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
             {overviewCategories.map((category, i) => (

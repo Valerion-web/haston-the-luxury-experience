@@ -4,7 +4,7 @@ import { SlidersHorizontal, X } from "lucide-react";
 import { PageHero } from "@/components/ui-haston/PageHero";
 import { ProductCard } from "@/components/ui-haston/ProductCard";
 import { IMG } from "@/lib/haston-data";
-import { useHastonProducts } from "@/hooks/use-haston-data";
+import { useHastonCategories, useHastonProducts } from "@/hooks/use-haston-data";
 import {
   Sheet,
   SheetContent,
@@ -86,27 +86,6 @@ const FITTING_OPTIONS = [
   "Tapered Fit",
   "Skinny Fit",
   "Wide-Leg Fit",
-];
-
-const CATEGORY_OPTIONS = [
-  "Casual Shirts",
-  "T-Shirts",
-  "Polo T-Shirts",
-  "Tank Tops",
-  "Overshirts",
-  "Sweatshirts",
-  "Jeans",
-  "Casual Trousers",
-  "Chinos",
-  "Shorts",
-  "Joggers",
-  "Track Pants",
-  "Jackets",
-  "Hoodies",
-  "Casual Blazers",
-  "Lightweight Jackets",
-  "Co-ord Sets",
-  "Knitwear",
 ];
 
 const DISCOUNT_OPTIONS = [10, 20, 30, 40, 50];
@@ -289,6 +268,11 @@ function FilterChoice({
 
 function ShopPage() {
   const { data: products = [], isLoading, error } = useHastonProducts();
+  const {
+    data: categories = [],
+    isLoading: categoriesLoading,
+    error: categoriesError,
+  } = useHastonCategories();
   const catalog = useMemo(
     () => Array.from(new Map(products.map((product) => [product.id, product])).values()),
     [products],
@@ -430,7 +414,14 @@ function ShopPage() {
   addStringChips("colors", appliedFilters.colors, "Color");
   addStringChips("fittings", appliedFilters.fittings, "Fitting");
   addStringChips("materials", appliedFilters.materials, "Material");
-  addStringChips("categories", appliedFilters.categories, "Category");
+  for (const slug of appliedFilters.categories) {
+    const category = categories.find((item) => item.slug === slug);
+    filterChips.push({
+      key: `categories-${slug}`,
+      label: `Category: ${category?.name || slug}`,
+      remove: () => removeStringFilter("categories", slug),
+    });
+  }
   for (const discount of appliedFilters.discounts) {
     filterChips.push({
       key: `discount-${discount}`,
@@ -453,8 +444,7 @@ function ShopPage() {
     minimumDraftPrice !== null &&
     maximumDraftPrice !== null &&
     minimumDraftPrice > maximumDraftPrice;
-  const invalidCustomPrice =
-    invalidMinimumPrice || invalidMaximumPrice || invalidPriceRange;
+  const invalidCustomPrice = invalidMinimumPrice || invalidMaximumPrice || invalidPriceRange;
   const activeFilterCount = filterChips.length;
   const sizeAvailable = (size: string) => availableSizes.has(normalizeFacet(size));
   const colorAvailable = (name: string) => availableColors.has(normalizeFacet(name));
@@ -655,20 +645,29 @@ function ShopPage() {
                   </FilterSection>
 
                   <FilterSection title="Categories">
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                      {CATEGORY_OPTIONS.map((category) => (
-                        <FilterChoice
-                          key={category}
-                          label={category}
-                          checked={draftFilters.categories.includes(category)}
-                          disabled={!categoryAvailable(category)}
-                          onChange={() => toggleDraftString("categories", category)}
-                        />
-                      ))}
-                    </div>
-                    {availableCategories.size === 0 && (
+                    {categoriesError ? (
+                      <p role="alert" className="text-xs leading-relaxed text-destructive">
+                        Unable to load categories.
+                      </p>
+                    ) : categoriesLoading ? (
                       <p className="text-xs leading-relaxed text-muted-foreground">
-                        Category options will be available when products have category associations.
+                        Loading categories...
+                      </p>
+                    ) : categories.length > 0 ? (
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        {categories.map((category) => (
+                          <FilterChoice
+                            key={category.slug}
+                            label={category.name}
+                            checked={draftFilters.categories.includes(category.slug)}
+                            disabled={!categoryAvailable(category.slug)}
+                            onChange={() => toggleDraftString("categories", category.slug)}
+                          />
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-xs leading-relaxed text-muted-foreground">
+                        No categories are available.
                       </p>
                     )}
                   </FilterSection>
