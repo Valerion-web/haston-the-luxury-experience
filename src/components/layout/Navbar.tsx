@@ -42,12 +42,10 @@ export function Navbar() {
     .map((category) => ({
       category,
       children: categories.filter((child) => child.parentId === category.id),
-    }))
-    .filter((column) => column.children.length > 0);
+    }));
   const megaCardCategories = categories.filter(
     (category) =>
-      category.parentId === null &&
-      categories.some((child) => child.parentId === category.id),
+      category.parentId === null && categories.some((child) => child.parentId === category.id),
   );
 
   useEffect(() => {
@@ -158,22 +156,34 @@ export function Navbar() {
               <div className="grid grid-cols-4 gap-5">
                 {megaColumns.map(({ category, children }) => (
                   <div key={category.id}>
-                    <p className="mb-3 text-[8px] uppercase tracking-[0.22em] text-gold">
-                      {category.name}
-                    </p>
-                    <ul className="space-y-2">
-                      {children.map((child) => (
-                        <li key={child.id}>
-                          <Link
-                            to="/collections/$slug"
-                            params={{ slug: child.slug }}
-                            className="text-[10px] text-foreground/70 transition-colors hover:text-foreground"
-                          >
-                            {child.name}
-                          </Link>
-                        </li>
-                      ))}
-                    </ul>
+                    {children.length === 0 ? (
+                      <Link
+                        to="/collections/$slug"
+                        params={{ slug: category.slug }}
+                        className="mb-3 block text-[8px] uppercase tracking-[0.22em] text-gold transition-colors hover:text-foreground"
+                      >
+                        {category.name}
+                      </Link>
+                    ) : (
+                      <>
+                        <p className="mb-3 text-[8px] uppercase tracking-[0.22em] text-gold">
+                          {category.name}
+                        </p>
+                        <ul className="space-y-2">
+                          {children.map((child) => (
+                            <li key={child.id}>
+                              <Link
+                                to="/collections/$slug"
+                                params={{ slug: child.slug }}
+                                className="text-[10px] text-foreground/70 transition-colors hover:text-foreground"
+                              >
+                                {child.name}
+                              </Link>
+                            </li>
+                          ))}
+                        </ul>
+                      </>
+                    )}
                   </div>
                 ))}
               </div>

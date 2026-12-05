@@ -6,11 +6,7 @@ import { resolveBackendAssetUrl } from "@/lib/api-client";
 
 export function ShopByCategory() {
   const { data: categories = [], isLoading, error } = useHastonCategories();
-  const overviewCategories = categories.filter(
-    (category) =>
-      category.parentId === null &&
-      categories.some((child) => child.parentId === category.id),
-  );
+  const overviewCategories = categories.filter((category) => category.parentId === null);
 
   return (
     <section className="mx-auto max-w-[1600px] px-6 py-9 md:px-10 md:py-10">
@@ -22,7 +18,9 @@ export function ShopByCategory() {
       {isLoading ? (
         <p className="mt-8 text-sm text-muted-foreground">Loading categories...</p>
       ) : error ? (
-        <p role="alert" className="mt-8 text-sm text-destructive">Unable to load categories.</p>
+        <p role="alert" className="mt-8 text-sm text-destructive">
+          Unable to load categories.
+        </p>
       ) : (
         <div className="mt-8 grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4">
           {overviewCategories.map((category, i) => (
