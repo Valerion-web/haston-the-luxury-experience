@@ -6,6 +6,7 @@ export type BackendProduct = {
   slug: string;
   name: string;
   price: number;
+  originalPrice?: number | null;
   description?: string | null;
   images?: string[] | string;
   imagesList?: Array<{ url: string; sortOrder?: number }>;
@@ -153,6 +154,7 @@ export const mapProduct = (product: BackendProduct): Product => ({
   category:
     product.category?.slug || product.category?.name?.toLowerCase().replace(/\s+/g, "-") || "",
   price: Number(product.price),
+  compareAt: product.originalPrice,
   image: resolveBackendAssetUrl(
     product.image ||
       product.imagesList?.sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0))[0]?.url ||
