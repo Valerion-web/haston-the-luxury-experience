@@ -231,7 +231,7 @@ function PDP() {
             ) : null}
             <div className="mt-6 flex items-baseline gap-3">
               <span className="text-2xl font-medium">{inr(product.price)}</span>
-              {product.originalPrice != null && (
+              {product.originalPrice != null && product.originalPrice > product.price && (
                 <span className="text-base text-muted-foreground line-through">
                   {inr(product.originalPrice)}
                 </span>

@@ -187,7 +187,7 @@ export function ProductCard({ product, index = 0 }: { product: Product; index?: 
           </div>
           <div className="shrink-0 text-right">
             <p className="text-[11px]">{inr(product.price)}</p>
-            {product.originalPrice != null && (
+            {product.originalPrice != null && product.originalPrice > product.price && (
               <p className="text-[9px] text-muted-foreground line-through">{inr(product.originalPrice)}</p>
             )}
           </div>
