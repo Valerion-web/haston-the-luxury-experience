@@ -231,13 +231,13 @@ function PDP() {
             ) : null}
             <div className="mt-6 flex items-baseline gap-3">
               <span className="text-2xl font-medium">{inr(product.price)}</span>
-              {product.compareAt != null && (
+              {product.originalPrice != null && (
                 <span className="text-base text-muted-foreground line-through">
-                  {inr(product.compareAt)}
+                  {inr(product.originalPrice)}
                 </span>
               )}
-              {product.discountPercent != null && product.discountPercent !== 0 && (
-                <span className="rounded-full glass-panel px-2 py-[3px] text-[9px] uppercase tracking-[0.18em]">
+              {product.discountPercent != null && product.discountPercent > 0 && (
+                <span className="rounded-full border border-border px-2 py-1 text-[9px] uppercase tracking-[0.2em]">
                   −{product.discountPercent}%
                 </span>
               )}

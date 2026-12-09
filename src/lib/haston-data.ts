@@ -83,7 +83,7 @@ export type Product = {
   name: string;
   category: string;
   price: number;
-  compareAt?: number | null;
+  originalPrice?: number | null;
   material?: string | null;
   fitting?: string | null;
   discountPercent?: number | null;
@@ -289,5 +289,5 @@ export const getArticle = (slug: string) => JOURNAL.find((j) => j.slug === slug)
 
 /** Currency: backend prices are already denominated in Indian Rupees. */
 export function inr(amount: number): string {
-  return `₹${amount.toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+  return `₹${Math.round(amount).toLocaleString("en-IN")}`;
 }

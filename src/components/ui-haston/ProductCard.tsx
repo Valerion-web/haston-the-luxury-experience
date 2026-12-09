@@ -111,7 +111,7 @@ export function ProductCard({ product, index = 0 }: { product: Product; index?: 
                 Best
               </span>
             )}
-            {product.discountPercent != null && product.discountPercent !== 0 && (
+            {product.discountPercent != null && product.discountPercent > 0 && (
               <span className="rounded-full glass-panel px-2 py-[3px] text-[7px] uppercase tracking-[0.24em]">
                 −{product.discountPercent}%
               </span>
@@ -187,8 +187,8 @@ export function ProductCard({ product, index = 0 }: { product: Product; index?: 
           </div>
           <div className="shrink-0 text-right">
             <p className="text-[11px]">{inr(product.price)}</p>
-            {product.compareAt != null && (
-              <p className="text-[9px] text-muted-foreground line-through">{inr(product.compareAt)}</p>
+            {product.originalPrice != null && (
+              <p className="text-[9px] text-muted-foreground line-through">{inr(product.originalPrice)}</p>
             )}
           </div>
         </div>
