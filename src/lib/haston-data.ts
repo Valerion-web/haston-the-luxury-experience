@@ -83,7 +83,7 @@ export type Product = {
   name: string;
   category: string;
   price: number;
-  compareAt?: number;
+  originalPrice?: number | null;
   material?: string | null;
   fitting?: string | null;
   discountPercent?: number | null;

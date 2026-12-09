@@ -6,6 +6,7 @@ export type BackendProduct = {
   slug: string;
   name: string;
   price: number;
+  originalPrice?: number | string | null;
   description?: string | null;
   images?: string[] | string;
   imagesList?: Array<{ url: string; sortOrder?: number }>;
@@ -145,6 +146,12 @@ const colorHex: Record<string, string> = {
   Denim: "#4A6B8A",
   Forest: "#2F4A32",
 };
+const mapOriginalPrice = (value: BackendProduct["originalPrice"]): Product["originalPrice"] => {
+  if (value === undefined || value === null) return value;
+  if (typeof value === "string" && value.trim() === "") return null;
+  const normalized = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(normalized) ? normalized : null;
+};
 export const mapProduct = (product: BackendProduct): Product => ({
   id: String(product.id),
   backendId: product.id,
@@ -153,6 +160,7 @@ export const mapProduct = (product: BackendProduct): Product => ({
   category:
     product.category?.slug || product.category?.name?.toLowerCase().replace(/\s+/g, "-") || "",
   price: Number(product.price),
+  originalPrice: mapOriginalPrice(product.originalPrice),
   image: resolveBackendAssetUrl(
     product.image ||
       product.imagesList?.sort((a, b) => (a.sortOrder || 0) - (b.sortOrder || 0))[0]?.url ||
