@@ -1,5 +1,5 @@
 import { createFileRoute, Link, notFound, useNavigate } from "@tanstack/react-router";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { inr, type Product } from "@/lib/haston-data";
 import { motion, useReducedMotion } from "framer-motion";
 import {
@@ -50,21 +50,44 @@ function PDP() {
   const [imgIdx, setImgIdx] = useState(0);
   const [color, setColor] = useState(0);
   const [size, setSize] = useState<string | null>(null);
-  const [qty, setQty] = useState(1);
   const [open, setOpen] = useState<string | null>("details");
   const [actionError, setActionError] = useState<string | null>(null);
+  const addRequestLock = useRef(false);
+  const quantityUpdateLock = useRef(false);
   const session = useHastonSession();
   const navigate = useNavigate();
   const { data: resolvedProduct, isLoading: resolvingProduct } = useHastonProduct(product.slug);
   const { data: backendProducts = [] } = useHastonProducts();
   const { isWishlisted, toggle, isPending } = useHastonWishlist();
-  const { addItem, isAdding } = useHastonCart();
+  const {
+    items: cartItems,
+    isLoading: cartLoading,
+    isFetching: cartFetching,
+    error: cartError,
+    refetch: refetchCart,
+    addItem,
+    updateQuantity,
+    isAdding,
+    isMutating,
+  } = useHastonCart();
   const backendId = product.backendId ?? resolvedProduct?.backendId;
   const wished = isWishlisted(backendId);
   const selectedColor = product.colors[color];
   const selectedVariant = product.variants?.find(
     (variant) => variant.color === selectedColor?.name && variant.size === size,
   );
+  const hasVariants = Boolean(product.variants?.length);
+  const selectedCartItem =
+    backendId !== undefined && (!hasVariants || selectedVariant)
+      ? cartItems.find(
+          (item) =>
+            item.product.backendId === backendId &&
+            (item.variant?.id ?? null) === (selectedVariant?.id ?? null),
+        )
+      : undefined;
+  const stockLimit =
+    selectedCartItem?.availableQuantity ?? selectedVariant?.quantityOnHand;
+  const cartUnavailable = Boolean(session) && Boolean(cartError);
 
   const gallery = [product.image, product.hoverImage, product.image, product.hoverImage];
   const related = Array.from(
@@ -141,6 +164,78 @@ function PDP() {
       setActionError(
         error instanceof Error ? error.message : "Unable to add this piece to your bag",
       );
+    }
+  };
+
+  const addToBag = async () => {
+    if (addRequestLock.current || isAdding) return;
+    setActionError(null);
+    if (!session) {
+      setActionError("Please sign in to add items to your bag.");
+      return;
+    }
+    const requiresSize = product.sizes.length > 0;
+    const requiresColor = product.colors.length > 0;
+    if (requiresSize && !size) {
+      setActionError("Please select a size before adding this piece to your bag.");
+      return;
+    }
+    if (requiresColor && !selectedColor) {
+      setActionError("Please select a color before adding this piece to your bag.");
+      return;
+    }
+    if (backendId === undefined) {
+      setActionError("This piece is not currently available to add to your bag.");
+      return;
+    }
+    if ((requiresSize || requiresColor || hasVariants) && !selectedVariant) {
+      setActionError("This color and size combination is unavailable.");
+      return;
+    }
+    if (selectedVariant?.quantityOnHand !== undefined && selectedVariant.quantityOnHand <= 0) {
+      setActionError("This color and size combination is unavailable.");
+      return;
+    }
+
+    addRequestLock.current = true;
+    try {
+      await addItem({
+        productId: backendId,
+        quantity: 1,
+        variantId: selectedVariant?.id,
+      });
+      setActionError("Added to your bag");
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        clearSession();
+        setActionError("Please sign in to add items to your bag.");
+        return;
+      }
+      setActionError(
+        error instanceof Error ? error.message : "Unable to add this piece to your bag",
+      );
+    } finally {
+      addRequestLock.current = false;
+    }
+  };
+
+  const updateCartQuantity = async (quantity: number) => {
+    if (
+      !selectedCartItem ||
+      isMutating ||
+      quantityUpdateLock.current ||
+      (stockLimit !== undefined && quantity > stockLimit)
+    ) {
+      return;
+    }
+    quantityUpdateLock.current = true;
+    setActionError(null);
+    try {
+      await updateQuantity({ id: selectedCartItem.id, quantity });
+    } catch {
+      setActionError("Unable to update this item.");
+    } finally {
+      quantityUpdateLock.current = false;
     }
   };
 
@@ -288,21 +383,30 @@ function PDP() {
             </div>
 
             <div className="mt-8 flex items-center gap-3">
-              <div className="flex items-center gap-1 rounded-full border border-border p-1">
-                <button
-                  onClick={() => setQty(Math.max(1, qty - 1))}
-                  className="grid h-9 w-9 place-items-center rounded-full hover:bg-muted"
-                >
-                  <Minus className="h-3.5 w-3.5" />
-                </button>
-                <span className="w-8 text-center text-sm">{qty}</span>
-                <button
-                  onClick={() => setQty(qty + 1)}
-                  className="grid h-9 w-9 place-items-center rounded-full hover:bg-muted"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                </button>
-              </div>
+              {selectedCartItem && !cartUnavailable && (
+                <div className="flex items-center gap-1 rounded-full border border-border p-1">
+                  <button
+                    onClick={() =>
+                      void updateCartQuantity(Math.max(1, selectedCartItem.quantity - 1))
+                    }
+                    disabled={isMutating}
+                    className="grid h-9 w-9 place-items-center rounded-full hover:bg-muted disabled:opacity-50"
+                  >
+                    <Minus className="h-3.5 w-3.5" />
+                  </button>
+                  <span className="w-8 text-center text-sm">{selectedCartItem.quantity}</span>
+                  <button
+                    onClick={() => void updateCartQuantity(selectedCartItem.quantity + 1)}
+                    disabled={
+                      isMutating ||
+                      (stockLimit !== undefined && selectedCartItem.quantity >= stockLimit)
+                    }
+                    className="grid h-9 w-9 place-items-center rounded-full hover:bg-muted disabled:opacity-50"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
               <button
                 onClick={toggleProductWishlist}
                 disabled={isPending || resolvingProduct || backendId === undefined}
@@ -314,52 +418,35 @@ function PDP() {
             </div>
 
             <div className="relative mt-6 flex flex-col gap-3">
-              <LuxeButton
-                variant="solid"
-                className="w-full"
-                onClick={async () => {
-                  setActionError(null);
-                  if (!session) {
-                    setActionError("Please sign in to add items to your bag.");
-                    return;
-                  }
-                  if (!size) {
-                    setActionError("Please select a size before adding this piece to your bag.");
-                    return;
-                  }
-                  if (!selectedVariant) {
-                    setActionError("This color and size combination is unavailable.");
-                    return;
-                  }
-                  if (backendId === undefined) {
-                    setActionError("This piece is not currently available to add to your bag.");
-                    return;
-                  }
-                  try {
-                    await addItem({
-                      productId: backendId,
-                      quantity: qty,
-                      variantId: selectedVariant.id,
-                    });
-                    setActionError("Added to your bag");
-                  } catch (error) {
-                    if (error instanceof ApiError && error.status === 401) {
-                      clearSession();
-                      setActionError("Please sign in to add items to your bag.");
-                      return;
-                    }
-                    setActionError(
-                      error instanceof Error
-                        ? error.message
-                        : "Unable to add this piece to your bag",
-                    );
-                  }
-                }}
-                disabled={isAdding}
-              >
-                <ShoppingBag className="mr-2 h-4 w-4 inline" /> Add to bag —{" "}
-                {inr(product.price * qty)}
-              </LuxeButton>
+              {cartUnavailable ? (
+                <div className="flex items-center justify-between gap-3">
+                  <p role="alert" className="text-xs text-destructive">
+                    Your bag could not be loaded.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void refetchCart()}
+                    disabled={cartFetching}
+                    className="text-xs text-primary underline underline-offset-4 disabled:opacity-50"
+                  >
+                    {cartFetching ? "Retrying..." : "Retry"}
+                  </button>
+                </div>
+              ) : Boolean(session) && cartLoading ? (
+                <LuxeButton variant="solid" className="w-full" disabled>
+                  Checking your bag...
+                </LuxeButton>
+              ) : !selectedCartItem ? (
+                <LuxeButton
+                  variant="solid"
+                  className="w-full"
+                  onClick={addToBag}
+                  disabled={isAdding}
+                >
+                  <ShoppingBag className="mr-2 h-4 w-4 inline" /> Add to bag —{" "}
+                  {inr(product.price)}
+                </LuxeButton>
+              ) : null}
               {actionError === "Added to your bag" && (
                 <motion.div
                   role="status"
