@@ -48,6 +48,7 @@ export const useHastonCart = () => {
     cart: cartQuery.data,
     items: cartQuery.data?.items ?? [],
     isLoading: cartQuery.isLoading,
+    isFetching: cartQuery.isFetching,
     error: cartQuery.error,
     refetch: cartQuery.refetch,
     addItem: addMutation.mutateAsync,
