@@ -6,8 +6,9 @@ import { LuxeButton } from "@/components/ui-haston/LuxeButton";
 import { IMG } from "@/lib/haston-data";
 import { ApiError } from "@/lib/api-client";
 import { hastonApi } from "@/lib/haston-api";
-import { phoneAuthApi } from "@/lib/phone-auth-api";
 import { saveSession } from "@/lib/haston-session";
+import { phoneAuthApi } from "@/lib/phone-auth-api";
+import { setCustomerSession } from "@/hooks/use-customer-session";
 
 type GoogleCredentialResponse = { credential?: string };
 type GoogleIdentityApi = {
@@ -144,6 +145,9 @@ const googleAuthErrorMessage = (error: unknown) => {
 };
 
 export const Route = createFileRoute("/login")({
+  validateSearch: (search: Record<string, unknown>) => ({
+    admin: search.admin === true || search.admin === "true",
+  }),
   head: () => ({
     meta: [
       { title: "Sign in — HASTON" },
@@ -155,6 +159,7 @@ export const Route = createFileRoute("/login")({
 
 function Login() {
   const navigate = useNavigate();
+  const { admin } = Route.useSearch();
   const reduceMotion = useReducedMotion();
   const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID?.trim() || "";
   const [email, setEmail] = useState("");
@@ -204,10 +209,18 @@ function Login() {
 
     setSubmitting(true);
     try {
-      const response = await hastonApi.login(normalizedEmail, password);
-      saveSession(response.user);
-      const isAdminRole = response.user.role === "ADMIN" || response.user.role === "SUPER_ADMIN";
-      await navigate({ to: isAdminRole ? "/admin" : "/account", replace: true });
+      if (admin) {
+        const response = await hastonApi.adminLogin(normalizedEmail, password);
+        if (!["ADMIN", "SUPER_ADMIN", "BRAND_MANAGER", "INVENTORY_MANAGER", "ORDER_MANAGER", "MARKETING_MANAGER"].includes(response.user.role)) {
+          throw new Error("Admin access is required.");
+        }
+        saveSession(response.user);
+        await navigate({ to: "/admin", replace: true });
+      } else {
+        const response = await hastonApi.customerLogin(normalizedEmail, password);
+        setCustomerSession(response.user);
+        await navigate({ to: "/account", replace: true });
+      }
     } catch (loginError) {
       setError(loginError instanceof Error ? loginError.message : "Unable to sign in.");
     } finally {
@@ -276,7 +289,7 @@ function Login() {
     setPhoneBusy(true);
     try {
       const response = await phoneAuthApi.verifyLoginOtp(requestedPhone, submittedOtp);
-      saveSession(response.user);
+      setCustomerSession(response.user);
       setPhoneNotice("Signed in successfully.");
       await navigate({ to: "/account", replace: true });
     } catch (verificationError) {
@@ -311,7 +324,7 @@ function Login() {
     void (async () => {
       try {
         const response = await hastonApi.googleLogin(credential);
-        saveSession(response.user);
+        setCustomerSession(response.user);
         await navigate({ to: "/account", replace: true });
       } catch (error) {
         setGoogleError(googleAuthErrorMessage(error));

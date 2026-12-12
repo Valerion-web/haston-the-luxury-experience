@@ -5,9 +5,8 @@ import { inr } from "@/lib/haston-data";
 import { LuxeButton } from "@/components/ui-haston/LuxeButton";
 import { useQuery } from "@tanstack/react-query";
 import { hastonApi } from "@/lib/haston-api";
-import { useHastonSession } from "@/hooks/use-haston-session";
+import { clearCustomerSession, useCustomerSession } from "@/hooks/use-customer-session";
 import { ApiError } from "@/lib/api-client";
-import { clearSession } from "@/lib/haston-session";
 
 export const Route = createFileRoute("/order-confirmation")({
   head: () => ({
@@ -20,7 +19,7 @@ export const Route = createFileRoute("/order-confirmation")({
 });
 
 function OrderConfirmation() {
-  const session = useHastonSession();
+  const { user: session, isLoading: sessionLoading } = useCustomerSession();
   const navigate = useNavigate();
   const orderId = Number(new URLSearchParams(window.location.search).get("orderId"));
   const validOrderId = Number.isInteger(orderId) && orderId > 0;
@@ -31,19 +30,19 @@ function OrderConfirmation() {
   });
 
   useEffect(() => {
-    if (!session) {
+    if (!sessionLoading && !session) {
       void navigate({ to: "/login", replace: true });
     }
-  }, [navigate, session]);
+  }, [navigate, session, sessionLoading]);
 
   useEffect(() => {
     if (error instanceof ApiError && error.status === 401) {
-      clearSession();
+      clearCustomerSession();
       void navigate({ to: "/login", replace: true });
     }
   }, [error, navigate]);
 
-  if (!session) return null;
+  if (sessionLoading || !session) return null;
   if (isLoading) {
     return <p className="mx-auto grid min-h-[70vh] max-w-2xl place-items-center px-6 py-16 text-sm text-muted-foreground">Loading your order...</p>;
   }

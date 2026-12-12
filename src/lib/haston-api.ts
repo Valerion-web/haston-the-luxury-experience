@@ -95,6 +95,8 @@ export type WishlistResponse = {
 export type AuthResponse = {
   user: import("@/lib/haston-session").SessionUser;
 };
+export type RegistrationResponse = { message: string };
+export type ProfileResponse = { user: import("@/lib/haston-session").SessionUser };
 export type GoogleNonceResponse = { nonce: string };
 export type AdminDashboardData = {
   period: string;
@@ -325,14 +327,28 @@ export const hastonApi = {
       method: "POST",
       body: JSON.stringify({ email, password }),
     }),
-  googleNonce: () => apiRequest<GoogleNonceResponse>("/auth/google/nonce"),
+  adminLogin: (email: string, password: string) =>
+    apiRequest<AuthResponse>("/auth/admin/login", {
+      method: "POST",
+      body: JSON.stringify({ email, password }),
+    }),
+  adminProfile: () => apiRequest<ProfileResponse>("/auth/admin/profile"),
+  adminLogout: () =>
+    apiRequest<{ message: string }>("/auth/admin/logout", { method: "POST" }),
+  customerLogin: (email: string, password: string) =>
+    apiRequest<AuthResponse>("/auth/customer/login", {
+      method: "POST",
+      body: JSON.stringify({ email, password }),
+    }),
+  customerProfile: () => apiRequest<ProfileResponse>("/auth/customer/profile"),
+  googleNonce: () => apiRequest<GoogleNonceResponse>("/auth/customer/google/nonce"),
   googleLogin: (credential: string) =>
-    apiRequest<AuthResponse>("/auth/google", {
+    apiRequest<AuthResponse>("/auth/customer/google", {
       method: "POST",
       body: JSON.stringify({ credential }),
     }),
   register: (name: string, email: string, password: string) =>
-    apiRequest<AuthResponse>("/auth/register", {
+    apiRequest<RegistrationResponse>("/auth/customer/register", {
       method: "POST",
       body: JSON.stringify({ name, email, password }),
     }),
@@ -377,7 +393,8 @@ export const hastonApi = {
     apiRequest<BackendWishlistResponse>(`/wishlist/items/${productId}`, {
       method: "DELETE",
     }).then(mapWishlist),
-  logout: () => apiRequest<{ message: string }>("/auth/logout", { method: "POST" }),
+  logout: () =>
+    apiRequest<{ message: string }>("/auth/customer/logout", { method: "POST" }),
   createOrder: (body: {
     shippingAddress: Record<string, string>;
     billingAddress?: Record<string, string>;

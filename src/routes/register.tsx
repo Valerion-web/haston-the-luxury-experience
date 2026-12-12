@@ -5,7 +5,7 @@ import { LuxeButton } from "@/components/ui-haston/LuxeButton";
 import { IMG } from "@/lib/haston-data";
 import { hastonApi } from "@/lib/haston-api";
 import { phoneAuthApi } from "@/lib/phone-auth-api";
-import { saveSession } from "@/lib/haston-session";
+import { setCustomerSession } from "@/hooks/use-customer-session";
 
 const PHONE_RULES: Record<string, RegExp> = {
   "+91": /^[6-9]\d{9}$/,
@@ -44,6 +44,7 @@ function Register() {
   });
   const [errors, setErrors] = useState<Partial<Record<keyof typeof details, string>>>({});
   const [submitError, setSubmitError] = useState("");
+  const [registrationNotice, setRegistrationNotice] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [mode, setMode] = useState<"email" | "phone">("email");
   const [phoneStage, setPhoneStage] = useState<"number" | "otp">("number");
@@ -71,6 +72,7 @@ function Register() {
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setSubmitError("");
+    setRegistrationNotice("");
     const nextErrors: Partial<Record<keyof typeof details, string>> = {};
     if (!details.firstName.trim()) nextErrors.firstName = "First name is required.";
     if (!details.lastName.trim()) nextErrors.lastName = "Last name is required.";
@@ -89,10 +91,13 @@ function Register() {
         details.email.trim(),
         details.password,
       );
-      saveSession(response.token, response.user);
-      await navigate({ to: "/account", replace: true });
+      setRegistrationNotice(
+        response.message || "If your details are eligible, your account request was processed.",
+      );
+      setDetails((current) => ({ ...current, password: "" }));
     } catch (error) {
       setSubmitError(error instanceof Error ? error.message : "Unable to create your account.");
+    } finally {
       setSubmitting(false);
     }
   };
@@ -143,7 +148,7 @@ function Register() {
         email: details.email.trim(),
         password: details.password,
       });
-      saveSession(response.user);
+      setCustomerSession(response.user);
       await navigate({ to: "/account", replace: true });
     } catch (error) {
       setSubmitError(error instanceof Error ? error.message : "Unable to create your account.");
@@ -183,6 +188,7 @@ function Register() {
     setDetails((current) => ({ ...current, [field]: value }));
     if (errors[field]) setErrors((current) => ({ ...current, [field]: undefined }));
     if (submitError) setSubmitError("");
+    if (registrationNotice) setRegistrationNotice("");
   };
 
   return (
@@ -331,6 +337,11 @@ function Register() {
           {submitError && (
             <p role="alert" className="mt-4 text-sm text-destructive">
               {submitError}
+            </p>
+          )}
+          {registrationNotice && (
+            <p role="status" aria-live="polite" className="mt-4 text-sm text-primary">
+              {registrationNotice} Sign in to continue.
             </p>
           )}
           {mode === "phone" && phoneStage === "otp" && (
