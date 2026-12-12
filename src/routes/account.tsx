@@ -1,5 +1,5 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { PageHero } from "@/components/ui-haston/PageHero";
 import { motion, AnimatePresence } from "framer-motion";
 import {
@@ -18,10 +18,10 @@ import {
   Check,
 } from "lucide-react";
 import { inr } from "@/lib/haston-data";
+import { phoneAuthApi } from "@/lib/phone-auth-api";
 import { ProductCard } from "@/components/ui-haston/ProductCard";
 import { hastonApi, type SavedAddress, type SavedAddressInput } from "@/lib/haston-api";
-import { clearSession } from "@/lib/haston-session";
-import { useHastonSession } from "@/hooks/use-haston-session";
+import { clearCustomerSession, useCustomerSession } from "@/hooks/use-customer-session";
 import { useHastonWishlist } from "@/hooks/use-haston-wishlist";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
@@ -48,32 +48,35 @@ const TABS = [
 function Account() {
   const [tab, setTab] = useState("overview");
   const [signingOut, setSigningOut] = useState(false);
-  const session = useHastonSession();
+  const [logoutError, setLogoutError] = useState("");
+  const { user: session, isLoading: sessionLoading } = useCustomerSession();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
 
   useEffect(() => {
-    if (!session) void navigate({ to: "/login", replace: true });
-  }, [navigate, session]);
+    if (!sessionLoading && !session) void navigate({ to: "/login", replace: true });
+  }, [navigate, session, sessionLoading]);
 
   const signOut = async () => {
     setSigningOut(true);
+    setLogoutError("");
     try {
       await hastonApi.logout();
-    } catch {
-      // Local cleanup must still run for expired or unavailable sessions.
-    } finally {
-      clearSession();
+      clearCustomerSession();
       queryClient.removeQueries({
         predicate: ({ queryKey }) =>
           queryKey[0] === "haston" &&
           ["account", "addresses", "cart", "profile", "orders", "wishlist", "session"].includes(String(queryKey[1])),
       });
       await navigate({ to: "/login", replace: true });
+    } catch (error) {
+      setLogoutError(error instanceof Error ? error.message : "Unable to sign out. Please try again.");
+    } finally {
+      setSigningOut(false);
     }
   };
 
-  if (!session) {
+  if (sessionLoading || !session) {
     return null;
   }
 
@@ -126,6 +129,11 @@ function Account() {
                   {signingOut ? "Signing out" : "Sign out"}
                 </button>
               </nav>
+              {logoutError && (
+                <p role="alert" className="mt-4 text-sm text-destructive">
+                  {logoutError}
+                </p>
+              )}
             </div>
           </aside>
 
@@ -183,13 +191,194 @@ function Overview() {
           </div>
         ))}
       </div>
+      <PhoneLink />
       <Orders />
     </div>
   );
 }
 
+const PHONE_RULES: Record<string, RegExp> = {
+  "+91": /^[6-9]\d{9}$/,
+  "+1": /^[2-9]\d{9}$/,
+  "+44": /^7\d{9}$/,
+  "+61": /^4\d{8}$/,
+};
+
+const getPhoneE164 = (countryCode: string, value: string) => {
+  const rule = PHONE_RULES[countryCode];
+  if (!rule) return null;
+  let nationalNumber = value.replace(/\D/g, "");
+  if (countryCode !== "+1" && nationalNumber.startsWith("0")) {
+    nationalNumber = nationalNumber.slice(1);
+  }
+  return rule.test(nationalNumber) ? `${countryCode}${nationalNumber}` : null;
+};
+
+function PhoneLink() {
+  const [countryCode, setCountryCode] = useState("+91");
+  const [phone, setPhone] = useState("");
+  const [requestedPhone, setRequestedPhone] = useState("");
+  const [otp, setOtp] = useState("");
+  const [phoneStage, setPhoneStage] = useState<"number" | "otp" | "linked">("number");
+  const [cooldown, setCooldown] = useState(0);
+  const [pending, setPending] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (cooldown === 0) return;
+    const timer = window.setTimeout(() => setCooldown((value) => Math.max(0, value - 1)), 1000);
+    return () => window.clearTimeout(timer);
+  }, [cooldown]);
+
+  const requestOtp = async (phoneNumber: string) => {
+    setPending(true);
+    setError("");
+    setNotice("");
+    try {
+      const response = await phoneAuthApi.sendLinkOtp(phoneNumber);
+      setRequestedPhone(phoneNumber);
+      setPhoneStage("otp");
+      setOtp("");
+      setCooldown(30);
+      setNotice(response.message);
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Unable to send a verification code.");
+    } finally {
+      setPending(false);
+    }
+  };
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setError("");
+    setNotice("");
+
+    if (phoneStage === "number") {
+      const phoneNumber = getPhoneE164(countryCode, phone);
+      if (!phoneNumber) {
+        setError("Enter a valid mobile number for the selected country.");
+        return;
+      }
+      await requestOtp(phoneNumber);
+      return;
+    }
+
+    if (phoneStage === "linked") return;
+    if (!/^\d{4,8}$/.test(otp.trim())) {
+      setError("Enter the verification code sent to your phone.");
+      return;
+    }
+
+    setPending(true);
+    try {
+      const response = await phoneAuthApi.verifyLinkOtp(requestedPhone, otp.trim());
+      setPhoneStage("linked");
+      setNotice(response.message);
+    } catch (verificationError) {
+      setError(verificationError instanceof Error ? verificationError.message : "Unable to link this phone number.");
+    } finally {
+      setPending(false);
+    }
+  };
+
+  return (
+    <section className="rounded-md border border-border bg-card p-6 soft-shadow">
+      <h2 className="text-display text-2xl">Phone number</h2>
+      <p className="mt-2 text-sm text-muted-foreground">
+        Verify a phone number to link it to your HASTON account.
+      </p>
+      {phoneStage !== "linked" && (
+        <form onSubmit={(event) => void submit(event)} className="mt-5 max-w-xl">
+          {phoneStage === "number" ? (
+            <div className="flex border-b border-border focus-within:border-primary">
+              <select
+                aria-label="Country calling code"
+                value={countryCode}
+                onChange={(event) => setCountryCode(event.target.value)}
+                className="max-w-[150px] bg-transparent py-3 pr-2 text-sm text-primary focus:outline-none"
+              >
+                <option value="+91">India (+91)</option>
+                <option value="+1">United States (+1)</option>
+                <option value="+44">United Kingdom (+44)</option>
+                <option value="+61">Australia (+61)</option>
+              </select>
+              <input
+                type="tel"
+                inputMode="tel"
+                autoComplete="tel-national"
+                aria-label="Phone number"
+                value={phone}
+                onChange={(event) => setPhone(event.target.value)}
+                className="min-w-0 flex-1 bg-transparent px-2 py-3 text-sm text-primary outline-none"
+                placeholder="Phone number"
+              />
+            </div>
+          ) : (
+            <div>
+              <p className="text-sm text-muted-foreground">Verification code sent to {requestedPhone}</p>
+              <input
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                aria-label="Verification code"
+                value={otp}
+                onChange={(event) => setOtp(event.target.value.replace(/\D/g, "").slice(0, 8))}
+                className="mt-3 block w-full border-b border-border bg-transparent px-1 py-3 text-sm text-primary outline-none focus:border-primary"
+                placeholder="Enter code"
+              />
+            </div>
+          )}
+          {error && <p role="alert" className="mt-3 text-sm text-destructive">{error}</p>}
+          {notice && <p role="status" className="mt-3 text-sm text-primary">{notice}</p>}
+          <div className="mt-4 flex flex-wrap gap-3">
+            <button
+              type="submit"
+              disabled={pending}
+              className="rounded-full bg-primary px-5 py-3 text-[10px] uppercase tracking-[0.22em] text-primary-foreground disabled:cursor-wait disabled:opacity-50"
+            >
+              {pending ? "Please wait..." : phoneStage === "otp" ? "Verify phone" : "Send OTP"}
+            </button>
+            {phoneStage === "otp" && (
+              <>
+                <button
+                  type="button"
+                  disabled={pending || cooldown > 0}
+                  onClick={() => void requestOtp(requestedPhone)}
+                  className="rounded-full border border-border px-5 py-3 text-[10px] uppercase tracking-[0.22em] disabled:opacity-50"
+                >
+                  {cooldown > 0 ? `Resend in ${cooldown}s` : "Resend OTP"}
+                </button>
+                <button
+                  type="button"
+                  disabled={pending}
+                  onClick={() => {
+                    setPhoneStage("number");
+                    setRequestedPhone("");
+                    setOtp("");
+                    setError("");
+                    setNotice("");
+                  }}
+                  className="px-2 py-3 text-[10px] uppercase tracking-[0.22em] text-muted-foreground"
+                >
+                  Change number
+                </button>
+              </>
+            )}
+          </div>
+        </form>
+      )}
+      {phoneStage === "linked" && (
+        <p role="status" className="mt-4 text-sm text-primary">
+          {notice || "Phone number linked successfully."}
+        </p>
+      )}
+    </section>
+  );
+}
+
 function Orders() {
-  const session = useHastonSession();
+  const { user: session } = useCustomerSession();
   const {
     data: orders = [],
     isLoading,

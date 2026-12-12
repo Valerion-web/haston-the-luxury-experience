@@ -1,9 +1,10 @@
 import { Link, Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
 import { LayoutDashboard, LogOut, Package } from "lucide-react";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { clearSession } from "@/lib/haston-session";
+import { hastonApi } from "@/lib/haston-api";
 import { useHastonSession } from "@/hooks/use-haston-session";
 import { AdminOrdersView } from "@/components/admin/AdminOrdersView";
 import { AdminOrderDetailsView } from "@/components/admin/AdminOrderDetailsView";
@@ -14,27 +15,47 @@ import { AdminInventoryView } from "@/components/admin/AdminInventoryView";
 import { AdminProductDetailsView } from "@/components/admin/AdminProductDetailsView";
 
 export function AdminLayout({ children }: { children?: ReactNode }) {
-  const session = useHastonSession();
+  const { user: session, isLoading: sessionLoading } = useHastonSession();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
+  const [signingOut, setSigningOut] = useState(false);
+  const [logoutError, setLogoutError] = useState("");
+  const adminRoles = [
+    "ADMIN",
+    "SUPER_ADMIN",
+    "BRAND_MANAGER",
+    "INVENTORY_MANAGER",
+    "ORDER_MANAGER",
+    "MARKETING_MANAGER",
+  ];
 
   useEffect(() => {
-    if (!session) void navigate({ to: "/login", replace: true });
-    else if (session.role !== "ADMIN" && session.role !== "SUPER_ADMIN") {
+    if (sessionLoading) return;
+    if (!session) void navigate({ to: "/login", search: { admin: true }, replace: true });
+    else if (!adminRoles.includes(session.role)) {
       void navigate({ to: "/account", replace: true });
     }
-  }, [navigate, session]);
+  }, [navigate, session, sessionLoading]);
 
-  if (!session || (session.role !== "ADMIN" && session.role !== "SUPER_ADMIN")) return null;
+  if (sessionLoading || !session || !adminRoles.includes(session.role)) return null;
 
-  const signOut = () => {
-    clearSession();
-    queryClient.removeQueries({
-      predicate: ({ queryKey }) =>
-        queryKey[0] === "haston" && String(queryKey[1]).startsWith("admin"),
-    });
-    void navigate({ to: "/login", replace: true });
+  const signOut = async () => {
+    setSigningOut(true);
+    setLogoutError("");
+    try {
+      await hastonApi.adminLogout();
+      clearSession();
+      queryClient.removeQueries({
+        predicate: ({ queryKey }) =>
+          queryKey[0] === "haston" && String(queryKey[1]).startsWith("admin"),
+      });
+      await navigate({ to: "/login", search: { admin: true }, replace: true });
+    } catch (error) {
+      setLogoutError(error instanceof Error ? error.message : "Unable to sign out. Please try again.");
+    } finally {
+      setSigningOut(false);
+    }
   };
 
   return (
@@ -75,10 +96,16 @@ export function AdminLayout({ children }: { children?: ReactNode }) {
             </Link>
             <button
               onClick={signOut}
-              className="mt-8 flex w-full items-center gap-3 rounded px-3 py-3 text-left text-[10px] uppercase tracking-[0.22em] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              disabled={signingOut}
+              className="mt-8 flex w-full items-center gap-3 rounded px-3 py-3 text-left text-[10px] uppercase tracking-[0.22em] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:cursor-wait disabled:opacity-60"
             >
-              <LogOut className="h-4 w-4" /> Sign out
+              <LogOut className="h-4 w-4" /> {signingOut ? "Signing out" : "Sign out"}
             </button>
+            {logoutError && (
+              <p role="alert" className="mt-3 text-sm text-destructive">
+                {logoutError}
+              </p>
+            )}
           </div>
         </aside>
         <main className="min-w-0 flex-1">

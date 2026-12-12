@@ -4,7 +4,7 @@ import { ArrowLeft, Check, Package } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { inr } from "@/lib/haston-data";
 import { hastonApi } from "@/lib/haston-api";
-import { useHastonSession } from "@/hooks/use-haston-session";
+import { useCustomerSession } from "@/hooks/use-customer-session";
 import { PageHero } from "@/components/ui-haston/PageHero";
 import { LuxeButton } from "@/components/ui-haston/LuxeButton";
 
@@ -15,12 +15,12 @@ export const Route = createFileRoute("/order-details/$id")({
 
 function OrderDetails() {
   const { id } = Route.useParams();
-  const session = useHastonSession();
+  const { user: session, isLoading: sessionLoading } = useCustomerSession();
   const navigate = useNavigate();
   const orderId = Number(id);
   const { data: order, isLoading, error } = useQuery({ queryKey: ["haston", "order", orderId], queryFn: () => hastonApi.order(orderId), enabled: Boolean(session) && Number.isInteger(orderId) && orderId > 0 });
-  useEffect(() => { if (!session) void navigate({ to: "/login", replace: true }); }, [navigate, session]);
-  if (!session) return null;
+  useEffect(() => { if (!sessionLoading && !session) void navigate({ to: "/login", replace: true }); }, [navigate, session, sessionLoading]);
+  if (sessionLoading || !session) return null;
   if (isLoading) return <State message="Loading your order..." />;
   if (error || !order) return <State message={error instanceof Error ? error.message : "This order could not be found."} error />;
   const subtotal = order.items.reduce((sum, item) => sum + item.price * item.quantity, 0);

@@ -1,12 +1,12 @@
 import { useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useHastonSession } from "@/hooks/use-haston-session";
+import { useCustomerSession } from "@/hooks/use-customer-session";
 import { hastonApi, type CartResponse } from "@/lib/haston-api";
 
 export const HASTON_CART_QUERY_KEY = ["haston", "cart"] as const;
 
 export const useHastonCart = () => {
-  const session = useHastonSession();
+  const { user: session } = useCustomerSession();
   const queryClient = useQueryClient();
   const cartQuery = useQuery({
     queryKey: HASTON_CART_QUERY_KEY,
