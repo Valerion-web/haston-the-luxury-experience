@@ -34,6 +34,11 @@ export const Route = createFileRoute("/payment")({
 
 const RAZORPAY_PUBLIC_KEY = import.meta.env.VITE_RAZORPAY_KEY_ID || "";
 type PaymentState = "idle" | "creating" | "opening" | "verifying" | "failed";
+type CheckoutPaymentMethod = "razorpay" | "cod";
+const COD_RETRY_STORAGE_PREFIX = "haston_cod_retry:";
+
+const codRetryStorageKeyFor = (idempotencyKey: string) =>
+  `${COD_RETRY_STORAGE_PREFIX}${idempotencyKey}`;
 
 const cartFingerprintFor = (items: CartItem[]) =>
   JSON.stringify(
@@ -59,6 +64,12 @@ function Payment() {
   const [paymentState, setPaymentState] = useState<PaymentState>("idle");
   const [paymentActionInProgress, setPaymentActionInProgress] = useState(false);
   const paymentActionLocked = useRef(false);
+  const [selectedPaymentMethod, setSelectedPaymentMethod] =
+    useState<CheckoutPaymentMethod>("razorpay");
+  const [codError, setCodError] = useState("");
+  const [codSubmitting, setCodSubmitting] = useState(false);
+  const [codRetryRequired, setCodRetryRequired] = useState(false);
+  const codActionLocked = useRef(false);
   const navigate = useNavigate();
   const { items, isLoading: cartLoading, error: cartError, refetch: refetchCart } = useHastonCart();
   const cartKey = cartFingerprintFor(items);
@@ -74,7 +85,17 @@ function Payment() {
     enabled: Boolean(draft) && !invalidCouponDraft && !draft?.paymentRecoveryState && items.length > 0,
   });
 
-  useEffect(() => setDraft(readCheckoutDraft()), []);
+  useEffect(() => {
+    const checkoutDraft = readCheckoutDraft();
+    setDraft(checkoutDraft);
+    if (
+      checkoutDraft?.idempotencyKey &&
+      sessionStorage.getItem(codRetryStorageKeyFor(checkoutDraft.idempotencyKey)) === "true"
+    ) {
+      setSelectedPaymentMethod("cod");
+      setCodRetryRequired(true);
+    }
+  }, []);
 
   const releasePaymentAction = () => {
     paymentActionLocked.current = false;
@@ -100,6 +121,86 @@ function Payment() {
     if (!draft) return;
     if (draft.couponCode?.trim()) saveCheckoutCouponSuggestion(draft.couponCode.trim());
     void navigate({ to: "/checkout" });
+  };
+
+  const requireCodRetry = () => {
+    if (!draft?.idempotencyKey) return;
+    sessionStorage.setItem(codRetryStorageKeyFor(draft.idempotencyKey), "true");
+    setCodRetryRequired(true);
+    setSelectedPaymentMethod("cod");
+  };
+
+  const submitCodOrder = async () => {
+    if (codActionLocked.current || !draft) return;
+    codActionLocked.current = true;
+    setCodSubmitting(true);
+    setCodError("");
+    let requestStarted = false;
+
+    try {
+      if (!draft.idempotencyKey.trim()) {
+        throw new Error("This checkout has expired. Please restart checkout.");
+      }
+
+      const currentCart = await refetchCart();
+      if (currentCart.error || !currentCart.data) {
+        throw currentCart.error || new Error("Unable to confirm your current bag.");
+      }
+      if (currentCart.data.items.length === 0) {
+        throw new Error("Your bag is empty. Return to checkout before placing an order.");
+      }
+
+      const codItems = currentCart.data.items.map((item) => ({
+        slug: item.product.slug,
+        size: item.variant?.size ?? "",
+        color: item.variant?.color ?? "",
+        quantity: item.quantity,
+      }));
+      requestStarted = true;
+      const result = await hastonApi.createCodOrder({
+        idempotencyKey: `cod_${draft.idempotencyKey}`,
+        items: codItems,
+        shippingAddress: draft.shippingAddress || {},
+        billingAddress: draft.billingAddress || draft.shippingAddress || {},
+        ...(couponCode ? { couponCode } : {}),
+      });
+
+      if (
+        result.success !== true ||
+        !Number.isSafeInteger(result.orderId) ||
+        result.orderId <= 0
+      ) {
+        requireCodRetry();
+        setCodError(
+          "We couldn't confirm the COD order response. Retry COD to safely resolve this checkout.",
+        );
+        return;
+      }
+
+      sessionStorage.removeItem(codRetryStorageKeyFor(draft.idempotencyKey));
+      window.location.assign(`/order-confirmation?orderId=${result.orderId}`);
+    } catch (codSubmissionError) {
+      const definitiveRejection =
+        codSubmissionError instanceof ApiError &&
+        [400, 401, 403].includes(codSubmissionError.status);
+      if (requestStarted && !definitiveRejection) requireCodRetry();
+      if (definitiveRejection && draft.idempotencyKey) {
+        sessionStorage.removeItem(codRetryStorageKeyFor(draft.idempotencyKey));
+        setCodRetryRequired(false);
+      }
+      setCodError(
+        codSubmissionError instanceof ApiError
+          ? codSubmissionError.message
+          : requestStarted
+            ? "We couldn't confirm whether your COD order was placed. Retry COD to safely resolve this checkout."
+            : codSubmissionError instanceof Error
+              ? codSubmissionError.message
+              : "We couldn't place your COD order. Please try again.",
+      );
+    } finally {
+      codActionLocked.current = false;
+      setCodSubmitting(false);
+    }
   };
 
   if (!draft) {
@@ -212,6 +313,8 @@ function Payment() {
   }
 
   const submitting = ["creating", "opening", "verifying"].includes(paymentState);
+  const paymentMethodLocked =
+    codRetryRequired || paymentOrder !== null || submitting || codSubmitting;
   const displayTotal = paymentOrder
     ? formatBackendAmount(paymentOrder.amount, paymentOrder.currency)
     : inr(totalsQuery.data.total);
@@ -428,55 +531,140 @@ function Payment() {
         <div>
           <p className="text-eyebrow text-muted-foreground">Step 3 of 3</p>
           <h1 className="mt-3 text-display text-4xl">Complete your order.</h1>
-          <div className="mt-8 rounded-md border border-border p-6">
-            <div className="flex items-start gap-4">
-              <div className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-secondary"><ShieldCheck className="h-5 w-5" /></div>
-              <div>
-                <p className="text-sm font-medium">Pay securely with Razorpay</p>
-                <p className="mt-2 text-sm leading-6 text-muted-foreground">Complete your payment in Razorpay Checkout. Your payment credentials are handled by Razorpay and are never entered or stored by HASTON.</p>
-              </div>
-            </div>
-            <div className="mt-6 border-t border-border pt-5 text-sm">
-              <div className="flex justify-between"><span className="text-muted-foreground">Payment amount</span><span className="font-medium">{displayTotal}</span></div>
-              <div className="mt-2 flex justify-between"><span className="text-muted-foreground">Currency</span><span>{paymentOrder?.currency || totalsQuery.data.currency}</span></div>
-              {draft.shippingAddress && <div className="mt-4 border-t border-border pt-4"><p className="text-[10px] uppercase tracking-[0.24em] text-muted-foreground">Shipping to</p><p className="mt-2 text-sm">{draft.shippingAddress.name}</p><p className="mt-1 text-sm text-muted-foreground">{draft.shippingAddress.line1}, {draft.shippingAddress.city}, {draft.shippingAddress.state}, {draft.shippingAddress.postalCode}, {draft.shippingAddress.country}</p></div>}
-            </div>
-          </div>
+          <fieldset className="mt-8 space-y-3">
+            <legend className="text-eyebrow">Choose a payment method</legend>
+            <label
+              className={`flex cursor-pointer items-start gap-3 rounded-md border p-4 transition-colors ${
+                selectedPaymentMethod === "razorpay" ? "border-primary bg-secondary/30" : "border-border"
+              } ${paymentMethodLocked ? "cursor-not-allowed opacity-70" : "hover:border-primary"}`}
+            >
+              <input
+                type="radio"
+                name="checkout-payment-method"
+                value="razorpay"
+                checked={selectedPaymentMethod === "razorpay"}
+                onChange={() => setSelectedPaymentMethod("razorpay")}
+                disabled={paymentMethodLocked}
+                className="mt-1 accent-primary"
+              />
+              <span>
+                <span className="block text-sm font-medium">Option A: Pay Online</span>
+                <span className="mt-1 block text-xs leading-5 text-muted-foreground">
+                  Pay securely with Razorpay Checkout. UPI is available there when enabled by the provider.
+                </span>
+              </span>
+            </label>
+            <label
+              className={`flex cursor-pointer items-start gap-3 rounded-md border p-4 transition-colors ${
+                selectedPaymentMethod === "cod" ? "border-primary bg-secondary/30" : "border-border"
+              } ${paymentMethodLocked ? "cursor-not-allowed opacity-70" : "hover:border-primary"}`}
+            >
+              <input
+                type="radio"
+                name="checkout-payment-method"
+                value="cod"
+                checked={selectedPaymentMethod === "cod"}
+                onChange={() => setSelectedPaymentMethod("cod")}
+                disabled={paymentMethodLocked}
+                className="mt-1 accent-primary"
+              />
+              <span>
+                <span className="block text-sm font-medium">Option B: Cash on Delivery</span>
+                <span className="mt-1 block text-xs leading-5 text-muted-foreground">
+                  Payment is collected on delivery. COD is subject to order eligibility and is available only for payable totals below ₹50,000.
+                </span>
+              </span>
+            </label>
+          </fieldset>
 
-          {amountChanged && (
-            <div role="alert" className="mt-4 rounded-md border border-primary/30 bg-secondary/30 p-4">
-              <p className="text-sm font-medium">Your payable amount changed.</p>
-              <p className="mt-2 text-xs text-muted-foreground">
-                Previously reviewed: {formatBackendAmount(reviewedTotalInPaise ?? 0, paymentOrder.currency)}
+          {selectedPaymentMethod === "razorpay" ? (
+            <>
+              <div className="mt-6 rounded-md border border-border p-6">
+                <div className="flex items-start gap-4">
+                  <div className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-secondary"><ShieldCheck className="h-5 w-5" /></div>
+                  <div>
+                    <p className="text-sm font-medium">Pay securely with Razorpay</p>
+                    <p className="mt-2 text-sm leading-6 text-muted-foreground">Complete your payment in Razorpay Checkout. Your payment credentials are handled by Razorpay and are never entered or stored by HASTON.</p>
+                  </div>
+                </div>
+                <div className="mt-6 border-t border-border pt-5 text-sm">
+                  <div className="flex justify-between"><span className="text-muted-foreground">Payment amount</span><span className="font-medium">{displayTotal}</span></div>
+                  <div className="mt-2 flex justify-between"><span className="text-muted-foreground">Currency</span><span>{paymentOrder?.currency || totalsQuery.data.currency}</span></div>
+                  {draft.shippingAddress && <div className="mt-4 border-t border-border pt-4"><p className="text-[10px] uppercase tracking-[0.24em] text-muted-foreground">Shipping to</p><p className="mt-2 text-sm">{draft.shippingAddress.name}</p><p className="mt-1 text-sm text-muted-foreground">{draft.shippingAddress.line1}, {draft.shippingAddress.city}, {draft.shippingAddress.state}, {draft.shippingAddress.postalCode}, {draft.shippingAddress.country}</p></div>}
+                </div>
+              </div>
+
+              {amountChanged && (
+                <div role="alert" className="mt-4 rounded-md border border-primary/30 bg-secondary/30 p-4">
+                  <p className="text-sm font-medium">Your payable amount changed.</p>
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    Previously reviewed: {formatBackendAmount(reviewedTotalInPaise ?? 0, paymentOrder.currency)}
+                  </p>
+                  <p className="mt-1 text-sm font-medium">
+                    Authoritative payable amount: {displayTotal}
+                  </p>
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    {amountConfirmationRequired
+                      ? "Confirm this updated amount before opening Razorpay."
+                      : "Continuing with the confirmed server-created order."}
+                  </p>
+                </div>
+              )}
+              {error && <p role="alert" className="mt-4 rounded-md border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm text-destructive">{error}</p>}
+              <LuxeButton
+                onClick={() => void submit(amountConfirmationRequired ? paymentOrder?.amount ?? null : null)}
+                disabled={submitting || paymentActionInProgress}
+                className="mt-6 w-full sm:w-auto"
+                arrow
+              >
+                {paymentState === "creating"
+                  ? "Preparing secure payment..."
+                  : paymentState === "opening"
+                    ? "Opening Razorpay..."
+                    : paymentState === "verifying"
+                      ? "Verifying securely..."
+                      : amountConfirmationRequired
+                        ? `Confirm updated total ${displayTotal}`
+                        : `Pay ${displayTotal}`}
+              </LuxeButton>
+              <p className="mt-4 text-[10px] uppercase tracking-[0.2em] text-muted-foreground">{paymentState === "failed" ? "Your order has not been placed. You can retry this payment attempt." : "Payment is completed only after secure backend verification."}</p>
+            </>
+          ) : (
+            <>
+              <div className="mt-6 rounded-md border border-border bg-card p-6">
+                <p className="text-sm font-medium">Cash on delivery</p>
+                <p className="mt-2 text-sm leading-6 text-muted-foreground">
+                  Place your order now and pay the courier when it arrives. The backend will confirm COD eligibility and the final payable amount.
+                </p>
+                <div className="mt-5 flex justify-between border-t border-border pt-4 text-sm">
+                  <span className="text-muted-foreground">Current checkout total</span>
+                  <span className="font-medium">{inr(totalsQuery.data.total)}</span>
+                </div>
+              </div>
+              {codError && <p role="alert" className="mt-4 rounded-md border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm text-destructive">{codError}</p>}
+              {codRetryRequired && (
+                <p role="status" className="mt-4 text-xs leading-5 text-muted-foreground">
+                  Retry COD with this checkout before choosing another payment method; the server may already have received the first request.
+                </p>
+              )}
+              <LuxeButton
+                onClick={() => void submitCodOrder()}
+                disabled={codSubmitting || submitting || paymentActionInProgress}
+                className="mt-6 w-full sm:w-auto"
+                arrow
+              >
+                {codSubmitting ? "Placing COD order..." : "Place COD Order"}
+              </LuxeButton>
+              <p className="mt-4 text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
+                Payment is collected on delivery. Your order is not marked paid now.
               </p>
-              <p className="mt-1 text-sm font-medium">
-                Authoritative payable amount: {displayTotal}
-              </p>
-              <p className="mt-2 text-xs text-muted-foreground">
-                {amountConfirmationRequired
-                  ? "Confirm this updated amount before opening Razorpay."
-                  : "Continuing with the confirmed server-created order."}
-              </p>
-            </div>
+            </>
           )}
-          {error && <p role="alert" className="mt-4 rounded-md border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm text-destructive">{error}</p>}
-          <LuxeButton
-            onClick={() => void submit(amountConfirmationRequired ? paymentOrder?.amount ?? null : null)}
-            disabled={submitting || paymentActionInProgress}
-            className="mt-6 w-full sm:w-auto"
-            arrow
-          >
-            {paymentState === "creating"
-              ? "Preparing secure payment..."
-              : paymentState === "opening"
-                ? "Opening Razorpay..."
-                : paymentState === "verifying"
-                  ? "Verifying securely..."
-                  : amountConfirmationRequired
-                    ? `Confirm updated total ${displayTotal}`
-                    : `Pay ${displayTotal}`}
-          </LuxeButton>
-          <p className="mt-4 text-[10px] uppercase tracking-[0.2em] text-muted-foreground">{paymentState === "failed" ? "Your order has not been placed. You can retry this payment attempt." : "Payment is completed only after secure backend verification."}</p>
+          {codError && selectedPaymentMethod === "razorpay" && (
+            <p role="alert" className="mt-4 rounded-md border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm text-destructive">
+              {codError}
+            </p>
+          )}
         </div>
 
         <aside className="md:sticky md:top-16 md:self-start">

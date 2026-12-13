@@ -249,6 +249,26 @@ export type CheckoutValidationResponse = {
   total: number;
   currency: string;
 };
+export type CodCheckoutItem = {
+  slug: string;
+  size: string;
+  color: string;
+  quantity: number;
+};
+export type CodOrderRequest = {
+  idempotencyKey: string;
+  items: CodCheckoutItem[];
+  shippingAddress: Record<string, string>;
+  billingAddress: Record<string, string>;
+  couponCode?: string;
+};
+export type CodOrderResponse = {
+  success: boolean;
+  orderId: number;
+  paymentStatus: "PENDING_COLLECTION";
+  amount: number | string;
+  currency: "INR";
+};
 export type CouponSuggestion = {
   code: string;
   discountType: string;
@@ -424,6 +444,11 @@ export const hastonApi = {
     apiRequest<CheckoutValidationResponse>("/checkout/validate", {
       method: "POST",
       body: JSON.stringify(couponCode ? { couponCode } : {}),
+    }),
+  createCodOrder: (body: CodOrderRequest) =>
+    apiRequest<CodOrderResponse>("/checkout/cod", {
+      method: "POST",
+      body: JSON.stringify(body),
     }),
   razorpayOrder: (body: {
     idempotencyKey: string;
