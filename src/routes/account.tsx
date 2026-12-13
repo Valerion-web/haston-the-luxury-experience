@@ -473,7 +473,7 @@ function WishlistTab() {
 }
 
 function Addresses({ name }: { name: string }) {
-  const session = useHastonSession();
+  const { user: session } = useCustomerSession();
   const queryClient = useQueryClient();
   const queryKey = ["haston", "addresses", session?.id] as const;
   const [isFormOpen, setIsFormOpen] = useState(false);
