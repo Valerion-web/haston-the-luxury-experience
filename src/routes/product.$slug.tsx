@@ -66,6 +66,7 @@ function PDP() {
     refetch: refetchCart,
     addItem,
     updateQuantity,
+    removeItem,
     isAdding,
     isMutating,
   } = useHastonCart();
@@ -230,7 +231,11 @@ function PDP() {
     quantityUpdateLock.current = true;
     setActionError(null);
     try {
-      await updateQuantity({ id: selectedCartItem.id, quantity });
+      if (quantity <= 0) {
+        await removeItem(selectedCartItem.id);
+      } else {
+        await updateQuantity({ id: selectedCartItem.id, quantity });
+      }
     } catch {
       setActionError("Unable to update this item.");
     } finally {
@@ -385,9 +390,7 @@ function PDP() {
               {selectedCartItem && !cartUnavailable && (
                 <div className="flex items-center gap-1 rounded-full border border-border p-1">
                   <button
-                    onClick={() =>
-                      void updateCartQuantity(Math.max(1, selectedCartItem.quantity - 1))
-                    }
+                    onClick={() => void updateCartQuantity(selectedCartItem.quantity - 1)}
                     disabled={isMutating}
                     className="grid h-9 w-9 place-items-center rounded-full hover:bg-muted disabled:opacity-50"
                   >
