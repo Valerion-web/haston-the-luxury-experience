@@ -173,9 +173,13 @@ function Cart() {
                       <div className="flex items-center gap-1 justify-self-center rounded-full border border-border p-1">
                         <button
                           onClick={() =>
-                            updateQuantity({ id: Number(item.id), quantity: Math.max(1, quantity - 1) }).catch(() =>
-                              setMutationError("Unable to update this item."),
-                            )
+                            (quantity <= 1
+                              ? removeItem(Number(item.id))
+                              : updateQuantity({
+                                  id: Number(item.id),
+                                  quantity: quantity - 1,
+                                })
+                            ).catch(() => setMutationError("Unable to update this item."))
                           }
                           disabled={Boolean(session) && isMutating}
                           className="grid h-8 w-8 place-items-center rounded-full hover:bg-muted"
