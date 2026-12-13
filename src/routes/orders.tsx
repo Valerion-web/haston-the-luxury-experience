@@ -2,7 +2,7 @@ import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { inr } from "@/lib/haston-data";
 import { PageHero } from "@/components/ui-haston/PageHero";
 import { Package } from "lucide-react";
-import { useHastonSession } from "@/hooks/use-haston-session";
+import { useCustomerSession } from "@/hooks/use-customer-session";
 import { useQuery } from "@tanstack/react-query";
 import { hastonApi } from "@/lib/haston-api";
 import { useEffect } from "react";
@@ -18,7 +18,7 @@ export const Route = createFileRoute("/orders")({
 });
 
 function Orders() {
-  const session = useHastonSession();
+  const { user: session, isLoading: sessionLoading } = useCustomerSession();
   const navigate = useNavigate();
   const {
     data: orders = [],
@@ -30,9 +30,9 @@ function Orders() {
     enabled: Boolean(session),
   });
   useEffect(() => {
-    if (!session) void navigate({ to: "/login", replace: true });
-  }, [navigate, session]);
-  if (!session) return null;
+    if (!sessionLoading && !session) void navigate({ to: "/login", replace: true });
+  }, [navigate, session, sessionLoading]);
+  if (sessionLoading || !session) return null;
   return (
     <>
       <PageHero

@@ -1,12 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useHastonSession } from "@/hooks/use-haston-session";
+import { useCustomerSession } from "@/hooks/use-customer-session";
 import { ApiError } from "@/lib/api-client";
 import { hastonApi, type WishlistResponse } from "@/lib/haston-api";
 
 export const HASTON_WISHLIST_QUERY_KEY = ["haston", "wishlist"] as const;
 
 export const useHastonWishlist = () => {
-  const session = useHastonSession();
+  const { user: session } = useCustomerSession();
   const queryClient = useQueryClient();
   const wishlistQuery = useQuery({
     queryKey: HASTON_WISHLIST_QUERY_KEY,

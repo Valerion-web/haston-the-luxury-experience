@@ -3,7 +3,7 @@ import { PageHero } from "@/components/ui-haston/PageHero";
 import { ProductCard } from "@/components/ui-haston/ProductCard";
 import { LuxeButton } from "@/components/ui-haston/LuxeButton";
 import { Heart } from "lucide-react";
-import { useHastonSession } from "@/hooks/use-haston-session";
+import { useCustomerSession } from "@/hooks/use-customer-session";
 import { useHastonWishlist } from "@/hooks/use-haston-wishlist";
 
 export const Route = createFileRoute("/wishlist")({
@@ -17,7 +17,7 @@ export const Route = createFileRoute("/wishlist")({
 });
 
 function Wishlist() {
-  const session = useHastonSession();
+  const { user: session, isLoading: sessionLoading } = useCustomerSession();
   const { items, isLoading, error } = useHastonWishlist();
   const products = items.map((item) => item.product);
   return (
@@ -29,7 +29,9 @@ function Wishlist() {
         breadcrumb={[{ label: "Wishlist" }]}
       />
       <section className="mx-auto max-w-[1600px] px-6 py-10 md:px-10">
-        {!session ? (
+        {sessionLoading ? (
+          <p className="py-9 text-center text-sm text-muted-foreground">Restoring your session...</p>
+        ) : !session ? (
           <div className="grid place-items-center py-9 text-center">
             <Heart className="h-8 w-8 text-muted-foreground" strokeWidth={1.5} />
             <p className="mt-4 text-display text-2xl">Sign in to view your wishlist.</p>

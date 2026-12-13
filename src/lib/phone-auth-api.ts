@@ -38,16 +38,23 @@ const sendOtp = async (path: string, phone: string) => {
 };
 
 export const phoneAuthApi = {
-  sendLoginOtp: (phone: string) => sendOtp("/auth/phone/login/send", phone),
+  sendLoginOtp: (phone: string) => sendOtp("/auth/customer/phone/login/send", phone),
   verifyLoginOtp: (phone: string, otp: string) =>
-    apiRequest<PhoneAuthResponse>("/auth/phone/login/verify", {
+    apiRequest<PhoneAuthResponse>("/auth/customer/phone/login/verify", {
       method: "POST",
       body: JSON.stringify({ phone, otp }),
     }),
-  sendRegistrationOtp: (phone: string) => sendOtp("/auth/phone/register/send", phone),
+  sendRegistrationOtp: (phone: string) =>
+    sendOtp("/auth/customer/phone/register/send", phone),
   verifyRegistrationOtp: (details: PhoneRegistrationDetails) =>
-    apiRequest<PhoneAuthResponse>("/auth/phone/register/verify", {
+    apiRequest<PhoneAuthResponse>("/auth/customer/phone/register/verify", {
       method: "POST",
       body: JSON.stringify(details),
+    }),
+  sendLinkOtp: (phone: string) => sendOtp("/auth/customer/phone/link/send", phone),
+  verifyLinkOtp: (phone: string, otp: string) =>
+    apiRequest<PhoneOtpResponse>("/auth/customer/phone/link/verify", {
+      method: "POST",
+      body: JSON.stringify({ phone, otp }),
     }),
 };

@@ -10,9 +10,8 @@ import {
   saveCheckoutDraft,
 } from "@/lib/mock-commerce";
 import { useHastonCart } from "@/hooks/use-haston-cart";
-import { useHastonSession } from "@/hooks/use-haston-session";
+import { clearCustomerSession, useCustomerSession } from "@/hooks/use-customer-session";
 import { ApiError } from "@/lib/api-client";
-import { clearSession } from "@/lib/haston-session";
 import { hastonApi } from "@/lib/haston-api";
 import { useQuery } from "@tanstack/react-query";
 import { CouponSuggestions } from "@/components/checkout/CouponSuggestions";
@@ -44,7 +43,7 @@ const STEPS = [
 ];
 
 function Checkout() {
-  const session = useHastonSession();
+  const { user: session, isLoading: sessionLoading } = useCustomerSession();
   const navigate = useNavigate();
   const { items: cartItems, isLoading, error } = useHastonCart();
   const [step, setStep] = useState(0);
@@ -204,14 +203,15 @@ function Checkout() {
   };
 
   useEffect(() => {
-    if (!session) {
+    if (!sessionLoading && !session) {
       void navigate({ to: "/login", replace: true });
       return;
     }
+    if (!session) return;
     if (!editedEmail.current) {
       setDetails((current) => ({ ...current, email: current.email || session.email || "" }));
     }
-  }, [navigate, session]);
+  }, [navigate, session, sessionLoading]);
 
   useEffect(() => {
     if (!addressesQuery.isSuccess || !defaultAddress) return;
@@ -226,14 +226,14 @@ function Checkout() {
 
   useEffect(() => {
     if (error instanceof ApiError && error.status === 401) {
-      clearSession();
+      clearCustomerSession();
       void navigate({ to: "/login", replace: true });
     }
   }, [error, navigate]);
 
   useEffect(() => {
     if (addressesQuery.error instanceof ApiError && addressesQuery.error.status === 401) {
-      clearSession();
+      clearCustomerSession();
       void navigate({ to: "/login", replace: true });
     }
   }, [addressesQuery.error, navigate]);
@@ -246,6 +246,9 @@ function Checkout() {
     setCouponValidationAttempt((attempt) => attempt + 1);
   }, []);
 
+  if (sessionLoading) {
+    return <p className="mx-auto min-h-[70vh] max-w-2xl px-6 py-16 text-center text-sm text-muted-foreground">Restoring your session...</p>;
+  }
   if (!session) return null;
   if (isLoading) {
     return <p className="mx-auto min-h-[70vh] max-w-2xl px-6 py-16 text-center text-sm text-muted-foreground">Loading your checkout...</p>;

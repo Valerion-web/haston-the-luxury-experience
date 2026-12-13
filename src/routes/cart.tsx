@@ -7,10 +7,9 @@ import { X, Plus, Minus, ShieldCheck } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { ProductCard } from "@/components/ui-haston/ProductCard";
 import { SectionHeader } from "@/components/ui-haston/SectionHeader";
-import { useHastonSession } from "@/hooks/use-haston-session";
+import { clearCustomerSession, useCustomerSession } from "@/hooks/use-customer-session";
 import { useHastonCart } from "@/hooks/use-haston-cart";
 import { ApiError } from "@/lib/api-client";
-import { clearSession } from "@/lib/haston-session";
 import { useQuery } from "@tanstack/react-query";
 import { hastonApi } from "@/lib/haston-api";
 import { useHastonProducts } from "@/hooks/use-haston-data";
@@ -37,7 +36,7 @@ type CartEntry = {
 };
 
 function Cart() {
-  const session = useHastonSession();
+  const { user: session, isLoading: sessionLoading } = useCustomerSession();
   const navigate = useNavigate();
   const {
     items: remoteItems,
@@ -76,7 +75,7 @@ function Cart() {
 
   useEffect(() => {
     if (remoteError instanceof ApiError && remoteError.status === 401) {
-      clearSession();
+      clearCustomerSession();
       void navigate({ to: "/login", replace: true });
     }
   }, [navigate, remoteError]);
@@ -85,7 +84,9 @@ function Cart() {
     <>
       <PageHero eyebrow="Your bag" title="The bag" breadcrumb={[{ label: "Cart" }]} />
       <section className="mx-auto max-w-[1600px] px-6 py-10 md:px-10">
-        {session && cartLoading ? (
+        {sessionLoading ? (
+          <p className="py-9 text-center text-sm text-muted-foreground">Restoring your session...</p>
+        ) : session && cartLoading ? (
           <p className="py-9 text-center text-sm text-muted-foreground">Loading your bag...</p>
         ) : loadError ? (
           <p role="alert" className="py-9 text-center text-sm text-destructive">

@@ -18,12 +18,11 @@ import { LuxeButton } from "@/components/ui-haston/LuxeButton";
 import { ProductCard } from "@/components/ui-haston/ProductCard";
 import { SectionHeader } from "@/components/ui-haston/SectionHeader";
 import { hastonApi } from "@/lib/haston-api";
-import { useHastonSession } from "@/hooks/use-haston-session";
+import { clearCustomerSession, useCustomerSession } from "@/hooks/use-customer-session";
 import { useHastonProduct, useHastonProducts } from "@/hooks/use-haston-data";
 import { useHastonWishlist } from "@/hooks/use-haston-wishlist";
 import { useHastonCart } from "@/hooks/use-haston-cart";
 import { ApiError } from "@/lib/api-client";
-import { clearSession } from "@/lib/haston-session";
 
 export const Route = createFileRoute("/product/$slug")({
   head: () => ({
@@ -54,7 +53,7 @@ function PDP() {
   const [actionError, setActionError] = useState<string | null>(null);
   const addRequestLock = useRef(false);
   const quantityUpdateLock = useRef(false);
-  const session = useHastonSession();
+  const { user: session, isLoading: sessionLoading } = useCustomerSession();
   const navigate = useNavigate();
   const { data: resolvedProduct, isLoading: resolvingProduct } = useHastonProduct(product.slug);
   const { data: backendProducts = [] } = useHastonProducts();
@@ -109,7 +108,7 @@ function PDP() {
       await toggle(backendId);
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
-        clearSession();
+        clearCustomerSession();
         await navigate({ to: "/login" });
         return;
       }
@@ -157,7 +156,7 @@ function PDP() {
       await navigate({ to: "/checkout" });
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
-        clearSession();
+        clearCustomerSession();
         setActionError("Please sign in to add items to your bag.");
         return;
       }
@@ -207,7 +206,7 @@ function PDP() {
       setActionError("Added to your bag");
     } catch (error) {
       if (error instanceof ApiError && error.status === 401) {
-        clearSession();
+        clearCustomerSession();
         setActionError("Please sign in to add items to your bag.");
         return;
       }
@@ -409,7 +408,7 @@ function PDP() {
               )}
               <button
                 onClick={toggleProductWishlist}
-                disabled={isPending || resolvingProduct || backendId === undefined}
+                disabled={sessionLoading || isPending || resolvingProduct || backendId === undefined}
                 aria-label={wished ? "Remove from wishlist" : "Add to wishlist"}
                 className="grid h-11 w-11 shrink-0 place-items-center rounded-full border border-border transition-all hover:scale-105 disabled:cursor-wait disabled:opacity-60"
               >
@@ -441,7 +440,7 @@ function PDP() {
                   variant="solid"
                   className="w-full"
                   onClick={addToBag}
-                  disabled={isAdding}
+                  disabled={isAdding || sessionLoading}
                 >
                   <ShoppingBag className="mr-2 h-4 w-4 inline" /> Add to bag —{" "}
                   {inr(product.price)}
@@ -486,7 +485,7 @@ function PDP() {
                 variant="outline"
                 className="w-full"
                 onClick={buyNow}
-                disabled={isAdding}
+                disabled={isAdding || sessionLoading}
               >
                 Buy it now
               </LuxeButton>
