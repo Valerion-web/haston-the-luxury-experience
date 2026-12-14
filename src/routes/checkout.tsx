@@ -1,7 +1,5 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import { motion, AnimatePresence } from "framer-motion";
-import { Check, Truck, User } from "lucide-react";
 import { inr } from "@/lib/haston-data";
 import { LuxeButton } from "@/components/ui-haston/LuxeButton";
 import {
@@ -37,16 +35,10 @@ export const Route = createFileRoute("/checkout")({
   component: Checkout,
 });
 
-const STEPS = [
-  { key: "info", label: "Information", icon: User },
-  { key: "ship", label: "Shipping", icon: Truck },
-];
-
 function Checkout() {
   const { user: session, isLoading: sessionLoading } = useCustomerSession();
   const navigate = useNavigate();
   const { items: cartItems, isLoading, error } = useHastonCart();
-  const [step, setStep] = useState(0);
   const [details, setDetails] = useState(() => {
     const draft = readCheckoutDraft();
     return restoreCheckoutAddressDraft(
@@ -278,203 +270,138 @@ function Checkout() {
 
       <div className="mt-6 grid gap-7 lg:grid-cols-[1fr_440px]">
         <div>
-          {/* Progress */}
-          <div className="mb-6 flex items-center gap-4">
-            {STEPS.map((s, i) => (
-              <div key={s.key} className="flex flex-1 items-center gap-3">
-                <div
-                  className={`grid h-10 w-10 place-items-center rounded-full border transition-all ${i <= step ? "border-primary bg-primary text-primary-foreground" : "border-border text-muted-foreground"}`}
+          <div className="space-y-6">
+            <h2 className="text-display text-3xl">Contact & delivery</h2>
+            <Field
+              label="Email"
+              placeholder="your@email.com"
+              value={details.email}
+              error={errors.email}
+              onChange={(value) => updateDetail("email", value)}
+            />
+            <Field
+              label="Phone"
+              placeholder="10-digit mobile number"
+              value={details.phone}
+              error={errors.phone}
+              onChange={(value) => updateDetail("phone", value)}
+            />
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field
+                label="First name"
+                value={details.firstName}
+                error={errors.firstName}
+                onChange={(value) => updateDetail("firstName", value)}
+              />
+              <Field
+                label="Last name"
+                value={details.lastName}
+                error={errors.lastName}
+                onChange={(value) => updateDetail("lastName", value)}
+              />
+            </div>
+            <Field
+              label="Address"
+              value={details.address}
+              error={errors.address}
+              onChange={(value) => updateDetail("address", value)}
+            />
+            <Field
+              label="Address line 2 (optional)"
+              value={details.line2}
+              onChange={(value) => updateDetail("line2", value)}
+            />
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field
+                label="City"
+                value={details.city}
+                error={errors.city}
+                onChange={(value) => updateDetail("city", value)}
+              />
+              <Field
+                label="State"
+                value={details.state}
+                error={errors.state}
+                onChange={(value) => updateDetail("state", value)}
+              />
+              <Field
+                label="Postal code"
+                value={details.postalCode}
+                error={errors.postalCode}
+                onChange={(value) => updateDetail("postalCode", value)}
+              />
+              <Field
+                label="Country"
+                value={details.country}
+                error={errors.country}
+                onChange={(value) => updateDetail("country", value)}
+              />
+            </div>
+            {addressesQuery.isLoading && (
+              <p role="status" className="text-xs text-muted-foreground">
+                Checking for saved addresses...
+              </p>
+            )}
+            {addressesQuery.isError && (
+              <div className="space-y-2" role="alert">
+                <p className="text-xs text-destructive">
+                  Saved addresses could not be loaded. You can still check out; retry to enable saved-address options.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void addressesQuery.refetch()}
+                  className="text-[10px] uppercase tracking-[0.2em] underline underline-offset-4"
                 >
-                  {i < step ? <Check className="h-4 w-4" /> : <s.icon className="h-4 w-4" />}
-                </div>
-                <span
-                  className={`hidden text-[11px] uppercase tracking-[0.28em] md:inline ${i <= step ? "text-foreground" : "text-muted-foreground"}`}
-                >
-                  {s.label}
-                </span>
-                {i < STEPS.length - 1 && (
-                  <div
-                    className={`ml-2 h-px flex-1 transition-colors ${i < step ? "bg-primary" : "bg-border"}`}
+                  Retry
+                </button>
+              </div>
+            )}
+            {!defaultAddressConflict && addressesQuery.isSuccess && defaultAddress && (
+              <div className="space-y-2 rounded-md border border-border bg-card p-4">
+                <p className="text-xs text-muted-foreground">
+                  Your default saved address is prefilled in blank fields. Changes apply to this order only unless you choose to update it.
+                </p>
+                <label className="flex items-start gap-3 text-xs leading-relaxed">
+                  <input
+                    type="checkbox"
+                    checked={updateSavedDefault}
+                    onChange={(event) => {
+                      setUpdateSavedDefault(event.target.checked);
+                      setAddressSaveError(null);
+                    }}
+                    className="mt-0.5 accent-primary"
+                  />
+                  <span>Update my saved default address for future orders.</span>
+                </label>
+              </div>
+            )}
+            {!defaultAddressConflict && addressesQuery.isSuccess && !defaultAddress && (
+              <div className="space-y-3 rounded-md border border-border bg-card p-4">
+                <label className="flex items-start gap-3 text-xs leading-relaxed">
+                  <input
+                    type="checkbox"
+                    checked={saveAsDefault}
+                    onChange={(event) => {
+                      setSaveAsDefault(event.target.checked);
+                      setAddressSaveError(null);
+                    }}
+                    className="mt-0.5 accent-primary"
+                  />
+                  <span>Save this address as my default for future orders.</span>
+                </label>
+                {saveAsDefault && (
+                  <Field
+                    label="Address label"
+                    value={addressLabel}
+                    onChange={(value) => {
+                      setAddressLabel(value);
+                      setAddressSaveError(null);
+                    }}
                   />
                 )}
               </div>
-            ))}
+            )}
           </div>
-
-          <AnimatePresence mode="wait">
-            <motion.div
-              key={step}
-              initial={{ opacity: 0, x: 30 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -30 }}
-              transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
-              className="space-y-6"
-            >
-              {step === 0 && (
-                <>
-                  <h2 className="text-display text-3xl">Contact & delivery</h2>
-                  <Field
-                    label="Email"
-                    placeholder="your@email.com"
-                    value={details.email}
-                    error={errors.email}
-                    onChange={(value) => updateDetail("email", value)}
-                  />
-                  <Field
-                    label="Phone"
-                    placeholder="10-digit mobile number"
-                    value={details.phone}
-                    error={errors.phone}
-                    onChange={(value) => updateDetail("phone", value)}
-                  />
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <Field
-                      label="First name"
-                      value={details.firstName}
-                      error={errors.firstName}
-                      onChange={(value) => updateDetail("firstName", value)}
-                    />
-                    <Field
-                      label="Last name"
-                      value={details.lastName}
-                      error={errors.lastName}
-                      onChange={(value) => updateDetail("lastName", value)}
-                    />
-                  </div>
-                  <Field
-                    label="Address"
-                    value={details.address}
-                    error={errors.address}
-                    onChange={(value) => updateDetail("address", value)}
-                  />
-                  <Field
-                    label="Address line 2 (optional)"
-                    value={details.line2}
-                    onChange={(value) => updateDetail("line2", value)}
-                  />
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <Field
-                      label="City"
-                      value={details.city}
-                      error={errors.city}
-                      onChange={(value) => updateDetail("city", value)}
-                    />
-                    <Field
-                      label="State"
-                      value={details.state}
-                      error={errors.state}
-                      onChange={(value) => updateDetail("state", value)}
-                    />
-                    <Field
-                      label="Postal code"
-                      value={details.postalCode}
-                      error={errors.postalCode}
-                      onChange={(value) => updateDetail("postalCode", value)}
-                    />
-                    <Field
-                      label="Country"
-                      value={details.country}
-                      error={errors.country}
-                      onChange={(value) => updateDetail("country", value)}
-                    />
-                  </div>
-                  {addressesQuery.isLoading && (
-                    <p role="status" className="text-xs text-muted-foreground">
-                      Checking for saved addresses...
-                    </p>
-                  )}
-                  {addressesQuery.isError && (
-                    <div className="space-y-2" role="alert">
-                      <p className="text-xs text-destructive">
-                        Saved addresses could not be loaded. You can still check out; retry to enable saved-address options.
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => void addressesQuery.refetch()}
-                        className="text-[10px] uppercase tracking-[0.2em] underline underline-offset-4"
-                      >
-                        Retry
-                      </button>
-                    </div>
-                  )}
-                  {!defaultAddressConflict && addressesQuery.isSuccess && defaultAddress && (
-                    <div className="space-y-2 rounded-md border border-border bg-card p-4">
-                      <p className="text-xs text-muted-foreground">
-                        Your default saved address is prefilled in blank fields. Changes apply to this order only unless you choose to update it.
-                      </p>
-                      <label className="flex items-start gap-3 text-xs leading-relaxed">
-                        <input
-                          type="checkbox"
-                          checked={updateSavedDefault}
-                          onChange={(event) => {
-                            setUpdateSavedDefault(event.target.checked);
-                            setAddressSaveError(null);
-                          }}
-                          className="mt-0.5 accent-primary"
-                        />
-                        <span>Update my saved default address for future orders.</span>
-                      </label>
-                    </div>
-                  )}
-                  {!defaultAddressConflict && addressesQuery.isSuccess && !defaultAddress && (
-                    <div className="space-y-3 rounded-md border border-border bg-card p-4">
-                      <label className="flex items-start gap-3 text-xs leading-relaxed">
-                        <input
-                          type="checkbox"
-                          checked={saveAsDefault}
-                          onChange={(event) => {
-                            setSaveAsDefault(event.target.checked);
-                            setAddressSaveError(null);
-                          }}
-                          className="mt-0.5 accent-primary"
-                        />
-                        <span>Save this address as my default for future orders.</span>
-                      </label>
-                      {saveAsDefault && (
-                        <Field
-                          label="Address label"
-                          value={addressLabel}
-                          onChange={(value) => {
-                            setAddressLabel(value);
-                            setAddressSaveError(null);
-                          }}
-                        />
-                      )}
-                    </div>
-                  )}
-                </>
-              )}
-              {step === 1 && (
-                <>
-                  <h2 className="text-display text-3xl">Shipping method</h2>
-                  {[
-                    { title: "Standard", body: "5–7 business days", price: "Complimentary" },
-                    { title: "Express", body: "2–3 business days", price: inr(18) },
-                    { title: "White-glove", body: "Next-day, hand-delivered", price: inr(45) },
-                  ].map((s, i) => (
-                    <label
-                      key={i}
-                      className="flex cursor-pointer items-center justify-between gap-4 rounded-md border border-border p-5 transition-colors hover:border-primary"
-                    >
-                      <div className="flex items-center gap-4">
-                        <input
-                          type="radio"
-                          name="ship"
-                          defaultChecked={i === 0}
-                          className="accent-primary"
-                        />
-                        <div>
-                          <p className="text-sm font-medium">{s.title}</p>
-                          <p className="text-xs text-muted-foreground">{s.body}</p>
-                        </div>
-                      </div>
-                      <span className="text-sm">{s.price}</span>
-                    </label>
-                  ))}
-                </>
-              )}
-            </motion.div>
-          </AnimatePresence>
 
           {defaultAddressConflict && (
             <div
@@ -505,34 +432,14 @@ function Checkout() {
             </p>
           )}
 
-          <div className="mt-6 flex items-center justify-between">
-            <button
-              onClick={() => setStep(Math.max(0, step - 1))}
-              disabled={step === 0}
-              className="text-[11px] uppercase tracking-[0.28em] text-muted-foreground disabled:opacity-30"
+          <div className="mt-6 flex justify-end">
+            <LuxeButton
+              onClick={() => void continueToPayment()}
+              disabled={cannotContinueToPayment || isSavingAddress}
+              arrow
             >
-              ← Back
-            </button>
-            {step < 1 ? (
-              <LuxeButton
-                onClick={() => {
-                  const nextErrors = validateDetails(details);
-                  setErrors(nextErrors);
-                  if (Object.keys(nextErrors).length === 0) setStep(1);
-                }}
-                arrow
-              >
-                Continue
-              </LuxeButton>
-            ) : (
-              <LuxeButton
-                onClick={() => void continueToPayment()}
-                disabled={cannotContinueToPayment || isSavingAddress}
-                arrow
-              >
-                {isSavingAddress ? "Saving address..." : "Continue to payment"}
-              </LuxeButton>
-            )}
+              {isSavingAddress ? "Saving address..." : "Continue to payment"}
+            </LuxeButton>
           </div>
         </div>
 
