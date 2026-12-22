@@ -294,6 +294,19 @@ export type RazorpayVerifyResponse = {
   capturePending?: boolean;
   message?: string;
 };
+export type RazorpayPaymentStatusResponse = {
+  status:
+    | "CREATED"
+    | "FAILED"
+    | "AUTHORIZED"
+    | "CAPTURED"
+    | "COD_WON"
+    | "UNRESOLVED"
+    | "MANUAL_REVIEW"
+    | "REFUNDED";
+  checkoutWinner: "COD" | "RAZORPAY" | null;
+  orderId: number | null;
+};
 export type AdminOrderResponse = OrderResponse & {
   user?: { id: number; name?: string | null; email?: string | null; role?: string } | null;
 };
@@ -471,6 +484,11 @@ export const hastonApi = {
     billingAddress: Record<string, string>;
   }) =>
     apiRequest<RazorpayVerifyResponse>("/payments/razorpay/verify", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  razorpayPaymentStatus: (body: { idempotencyKey: string; paymentAttemptKey?: string }) =>
+    apiRequest<RazorpayPaymentStatusResponse>("/payments/razorpay/v2/status", {
       method: "POST",
       body: JSON.stringify(body),
     }),
