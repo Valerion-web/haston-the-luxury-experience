@@ -296,6 +296,7 @@ export type RazorpayVerifyResponse = {
 };
 export type RazorpayPaymentStatusResponse = {
   status:
+    | "NO_ATTEMPT"
     | "CREATED"
     | "FAILED"
     | "AUTHORIZED"
@@ -306,6 +307,7 @@ export type RazorpayPaymentStatusResponse = {
     | "REFUNDED";
   checkoutWinner: "COD" | "RAZORPAY" | null;
   orderId: number | null;
+  retryDisposition: "BLOCK" | "NEW_ATTEMPT" | "SAME_ATTEMPT";
 };
 export type AdminOrderResponse = OrderResponse & {
   user?: { id: number; name?: string | null; email?: string | null; role?: string } | null;

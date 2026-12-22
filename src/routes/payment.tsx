@@ -27,11 +27,12 @@ import {
 import { useHastonCart } from "@/hooks/use-haston-cart";
 import { LuxeButton } from "@/components/ui-haston/LuxeButton";
 import {
+  authorizePaymentSubmission,
   canSwitchPaymentMethod,
+  codCheckoutIdempotencyKey,
   createSharedCodRetryMarker,
   clearMatchingStorageMarker,
   clearMatchingPaymentAttempt,
-  codPaymentIdempotencyKey,
   decidePaymentRecovery,
   isLegacyCodRetryMarker,
   paymentRecoveryOrderUrl,
@@ -198,15 +199,17 @@ function Payment() {
     (
       candidate: OrderDraft,
       useLegacyCodKey = legacyCodRetry,
+      idempotencyKey = codCheckoutIdempotencyKey(
+        candidate.idempotencyKey,
+        useLegacyCodKey,
+        candidate.paymentAttemptKey,
+      ),
     ): Promise<RazorpayPaymentStatusResponse> =>
       hastonApi.razorpayPaymentStatus({
-        idempotencyKey:
-          useLegacyCodKey && !candidate.paymentAttemptKey
-            ? codPaymentIdempotencyKey(candidate.idempotencyKey, codRetryMarker ?? "true")
-            : candidate.idempotencyKey,
+        idempotencyKey,
         ...(candidate.paymentAttemptKey ? { paymentAttemptKey: candidate.paymentAttemptKey } : {}),
       }),
-    [legacyCodRetry, codRetryMarker],
+    [legacyCodRetry],
   );
 
   const applyPaymentStatus = useCallback(
@@ -419,28 +422,47 @@ function Payment() {
         setCodError("");
         let requestStarted = false;
         let requestDraft = draft;
-        let useLegacyCodKey = legacyCodRetry;
+        const useLegacyCodKey = legacyCodRetry;
 
         try {
           if (!requestDraft.idempotencyKey.trim()) {
             throw new Error("This checkout has expired. Please restart checkout.");
           }
-          if (hasStartedAttempt(requestDraft)) {
-            const response = await queryPaymentStatus(requestDraft, useLegacyCodKey);
-            const decision = await applyPaymentStatus(requestDraft, response);
-            if (decision.action === "recover_order" || decision.action === "block") return;
-            if (decision.action === "retry_new_attempt") {
-              useLegacyCodKey = false;
-              if (!clearCodRetryMarker(requestDraft)) {
-                setRecoveryBlocked(true);
-                setRecoveryMessage(
-                  "The COD retry marker changed while being checked. Do not retry this checkout.",
-                );
-                return;
-              }
-            }
-            requestDraft = readCheckoutDraft() ?? requestDraft;
+          const started = hasStartedAttempt(requestDraft);
+          const codIdempotencyKey = codCheckoutIdempotencyKey(
+            requestDraft.idempotencyKey,
+            useLegacyCodKey,
+            requestDraft.paymentAttemptKey,
+          );
+          const response = await queryPaymentStatus(
+            requestDraft,
+            useLegacyCodKey,
+            codIdempotencyKey,
+          );
+          const authorization = authorizePaymentSubmission(response, "cod", started);
+          if (authorization.action === "recover_order") {
+            await applyPaymentStatus(requestDraft, response);
+            return;
           }
+          if (authorization.action === "block") {
+            setRecoveryBlocked(true);
+            setRecoveryMessage(
+              "The backend did not confirm that a new COD attempt is safe. Check the checkout status before retrying.",
+            );
+            return;
+          }
+          const decision = await applyPaymentStatus(requestDraft, response);
+          if (decision.action !== authorization.action) return;
+          if (decision.action === "retry_new_attempt" && started) {
+            if (!clearCodRetryMarker(requestDraft)) {
+              setRecoveryBlocked(true);
+              setRecoveryMessage(
+                "The COD retry marker changed while being checked. Do not retry this checkout.",
+              );
+              return;
+            }
+          }
+          requestDraft = readCheckoutDraft() ?? requestDraft;
 
           const currentCart = await refetchCart();
           if (currentCart.error || !currentCart.data) {
@@ -464,9 +486,7 @@ function Payment() {
           setDraft(requestDraft);
           requestStarted = true;
           const result = await hastonApi.createCodOrder({
-            idempotencyKey: useLegacyCodKey
-              ? `cod_${requestDraft.idempotencyKey}`
-              : requestDraft.idempotencyKey,
+            idempotencyKey: codIdempotencyKey,
             items: codItems,
             shippingAddress: requestDraft.shippingAddress || {},
             billingAddress: requestDraft.billingAddress || requestDraft.shippingAddress || {},
@@ -688,25 +708,38 @@ function Payment() {
 
         let activeDraft: OrderDraft = draft;
         try {
-          if (hasStartedAttempt(activeDraft)) {
-            const status = await queryPaymentStatus(activeDraft);
-            const decision = await applyPaymentStatus(activeDraft, status);
-            if (decision.action === "recover_order" || decision.action === "block") {
+          const started = hasStartedAttempt(activeDraft);
+          const status = await queryPaymentStatus(activeDraft);
+          const authorization = authorizePaymentSubmission(status, "razorpay", started);
+          if (authorization.action === "recover_order") {
+            await applyPaymentStatus(activeDraft, status);
+            releasePaymentAction();
+            return;
+          }
+          if (authorization.action === "block") {
+            setRecoveryBlocked(true);
+            setRecoveryMessage(
+              "The backend did not confirm that a payment attempt is safe. Check the checkout status before retrying.",
+            );
+            releasePaymentAction();
+            return;
+          }
+          const decision = await applyPaymentStatus(activeDraft, status);
+          if (decision.action !== authorization.action) {
+            releasePaymentAction();
+            return;
+          }
+          if (decision.action === "retry_new_attempt" && started) {
+            if (!clearCodRetryMarker(activeDraft)) {
+              setRecoveryBlocked(true);
+              setRecoveryMessage(
+                "The COD retry marker changed while being checked. Do not retry this checkout.",
+              );
               releasePaymentAction();
               return;
             }
-            if (decision.action === "retry_new_attempt") {
-              if (!clearCodRetryMarker(activeDraft)) {
-                setRecoveryBlocked(true);
-                setRecoveryMessage(
-                  "The COD retry marker changed while being checked. Do not retry this checkout.",
-                );
-                releasePaymentAction();
-                return;
-              }
-            }
-            activeDraft = readCheckoutDraft() ?? activeDraft;
           }
+          activeDraft = readCheckoutDraft() ?? activeDraft;
 
           const reviewedAmount = reviewedTotalInPaise ?? Math.round(totalsQuery.data.total * 100);
           if (reviewedTotalInPaise === null) setReviewedTotalInPaise(reviewedAmount);

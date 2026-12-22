@@ -5,6 +5,10 @@ import { test } from "node:test";
 import ts from "typescript";
 
 const source = await readFile(new URL("./checkout-recovery.ts", import.meta.url), "utf8");
+const paymentRouteSource = await readFile(
+  new URL("../routes/payment.tsx", import.meta.url),
+  "utf8",
+);
 const { outputText, diagnostics = [] } = ts.transpileModule(source, {
   reportDiagnostics: true,
   compilerOptions: {
@@ -36,6 +40,17 @@ const checkoutInputs = {
   billingAddress: { line1: "12 Example Road", city: "Example" },
   couponCode: "save10",
 };
+
+const statusResponse = (
+  status,
+  checkoutWinner = null,
+  orderId = null,
+  retryDisposition = status === "NO_ATTEMPT" || status === "FAILED"
+    ? "NEW_ATTEMPT"
+    : status === "CREATED"
+      ? "SAME_ATTEMPT"
+      : "BLOCK",
+) => ({ status, checkoutWinner, orderId, retryDisposition });
 
 test("reuses checkout identity for matching checkout inputs", async () => {
   const fingerprint = await recovery.fingerprintCheckoutInputs(checkoutInputs, webcrypto);
@@ -83,92 +98,173 @@ test("persists only a SHA-256 digest rather than address or customer details", a
 });
 
 test("uncertain payment blocks a duplicate attempt", () => {
-  assert.deepEqual(
-    recovery.decidePaymentRecovery({
-      status: "UNRESOLVED",
-      checkoutWinner: null,
-      orderId: null,
-    }),
-    { action: "block", reason: "unresolved" },
-  );
+  assert.deepEqual(recovery.decidePaymentRecovery(statusResponse("UNRESOLVED")), {
+    action: "block",
+    reason: "unresolved",
+  });
 });
 
 test("confirmed Razorpay payment and COD winner recover their existing order", () => {
-  assert.deepEqual(
-    recovery.decidePaymentRecovery({
-      status: "CAPTURED",
-      checkoutWinner: "RAZORPAY",
-      orderId: 41,
-    }),
-    { action: "recover_order", orderId: 41 },
-  );
-  assert.deepEqual(
-    recovery.decidePaymentRecovery({
-      status: "COD_WON",
-      checkoutWinner: "COD",
-      orderId: 42,
-    }),
-    { action: "recover_order", orderId: 42 },
-  );
+  assert.deepEqual(recovery.decidePaymentRecovery(statusResponse("CAPTURED", "RAZORPAY", 41)), {
+    action: "recover_order",
+    orderId: 41,
+  });
+  assert.deepEqual(recovery.decidePaymentRecovery(statusResponse("COD_WON", "COD", 42)), {
+    action: "recover_order",
+    orderId: 42,
+  });
 });
 
-test("unresolved and manual-review statuses block payment method changes", () => {
-  for (const status of ["UNRESOLVED", "MANUAL_REVIEW"]) {
+test("UNRESOLVED blocks payment method changes even when local attempt markers are missing", () => {
+  for (const hasStartedAttempt of [false, true]) {
     assert.equal(
-      recovery.canSwitchPaymentMethod(
-        {
-          status,
-          checkoutWinner: null,
-          orderId: null,
-        },
-        "cod",
-        true,
-      ).allowed,
+      recovery.canSwitchPaymentMethod(statusResponse("UNRESOLVED"), "cod", hasStartedAttempt)
+        .allowed,
       false,
     );
   }
 });
 
-test("allows switching on unresolved status without local attempts but blocks review states", () => {
+test("NO_ATTEMPT and confirmed FAILED are classified as new-attempt dispositions", () => {
+  for (const response of [statusResponse("NO_ATTEMPT"), statusResponse("FAILED")]) {
+    assert.deepEqual(recovery.decidePaymentRecovery(response), { action: "retry_new_attempt" });
+    assert.deepEqual(recovery.canSwitchPaymentMethod(response, "cod", false), { allowed: true });
+  }
+});
+
+test("COD and Razorpay submissions without browser markers require backend NO_ATTEMPT", () => {
+  for (const paymentMethod of ["cod", "razorpay"]) {
+    assert.deepEqual(
+      recovery.authorizePaymentSubmission(statusResponse("NO_ATTEMPT"), paymentMethod, false),
+      { action: "retry_new_attempt" },
+    );
+    for (const response of [
+      statusResponse("CREATED"),
+      statusResponse("UNRESOLVED"),
+      statusResponse("FAILED"),
+      null,
+    ]) {
+      assert.deepEqual(
+        recovery.authorizePaymentSubmission(response, paymentMethod, false).action,
+        "block",
+        `${paymentMethod} must block ${response?.status ?? "a missing response"}`,
+      );
+    }
+  }
+});
+
+test("markerless COD and Razorpay submissions recover backend winners", () => {
+  for (const [status, winner, orderId] of [
+    ["COD_WON", "COD", 81],
+    ["AUTHORIZED", "RAZORPAY", 82],
+    ["CAPTURED", "RAZORPAY", 83],
+  ]) {
+    assert.deepEqual(
+      recovery.authorizePaymentSubmission(statusResponse(status, winner, orderId), "cod", false),
+      { action: "recover_order", orderId },
+    );
+    assert.deepEqual(
+      recovery.authorizePaymentSubmission(
+        statusResponse(status, winner, orderId),
+        "razorpay",
+        false,
+      ),
+      { action: "recover_order", orderId },
+    );
+  }
+});
+
+test("existing payment attempts obey explicit dispositions for each submit method", () => {
   assert.deepEqual(
-    recovery.canSwitchPaymentMethod(
-      { status: "UNRESOLVED", checkoutWinner: null, orderId: null },
-      "cod",
-      false,
-    ),
-    { allowed: true },
+    recovery.authorizePaymentSubmission(statusResponse("CREATED"), "razorpay", true),
+    { action: "retry_same_attempt" },
   );
+  assert.deepEqual(recovery.authorizePaymentSubmission(statusResponse("CREATED"), "cod", true), {
+    action: "block",
+    reason: "unresolved",
+  });
+  assert.deepEqual(
+    recovery.authorizePaymentSubmission(statusResponse("FAILED"), "razorpay", true),
+    { action: "retry_new_attempt" },
+  );
+  assert.deepEqual(recovery.authorizePaymentSubmission(statusResponse("FAILED"), "cod", true), {
+    action: "retry_new_attempt",
+  });
+});
+
+test("manual-review and refunded statuses block payment method changes", () => {
   for (const [status, reason] of [
     ["MANUAL_REVIEW", "manual_review"],
     ["REFUNDED", "refunded"],
   ]) {
-    assert.deepEqual(
-      recovery.canSwitchPaymentMethod(
-        { status, checkoutWinner: null, orderId: null },
-        "cod",
-        false,
-      ),
-      { allowed: false, reason },
-    );
+    assert.deepEqual(recovery.canSwitchPaymentMethod(statusResponse(status), "cod", false), {
+      allowed: false,
+      reason,
+    });
   }
 });
 
-test("permits backend arbitration when switching methods with an open attempt", () => {
-  const status = { status: "CREATED", checkoutWinner: null, orderId: null };
-  assert.deepEqual(recovery.canSwitchPaymentMethod(status, "cod", true), { allowed: true });
-  assert.deepEqual(recovery.canSwitchPaymentMethod(status, "razorpay", true), { allowed: true });
-  assert.deepEqual(recovery.canSwitchPaymentMethod(status, "cod", false), { allowed: true });
+test("SAME_ATTEMPT only retries the existing attempt and never switches payment methods", () => {
+  const status = statusResponse("CREATED");
+  assert.deepEqual(recovery.decidePaymentRecovery(status), { action: "retry_same_attempt" });
+  assert.deepEqual(recovery.canSwitchPaymentMethod(status, "cod", true), {
+    allowed: false,
+    reason: "unresolved",
+  });
+  assert.deepEqual(recovery.canSwitchPaymentMethod(status, "cod", false), {
+    allowed: false,
+    reason: "unresolved",
+  });
 });
 
 test("recovers a confirmed order even when local attempt markers are missing", () => {
   assert.deepEqual(
-    recovery.canSwitchPaymentMethod(
-      { status: "AUTHORIZED", checkoutWinner: "RAZORPAY", orderId: 43 },
-      "cod",
-      false,
-    ),
+    recovery.canSwitchPaymentMethod(statusResponse("AUTHORIZED", "RAZORPAY", 43), "cod", false),
     { allowed: false, orderId: 43 },
   );
+});
+
+test("COD, authorized, and captured winners recover the existing order and block switching", () => {
+  for (const [status, winner] of [
+    ["COD_WON", "COD"],
+    ["AUTHORIZED", "RAZORPAY"],
+    ["CAPTURED", "RAZORPAY"],
+  ]) {
+    const response = statusResponse(status, winner, 71);
+    assert.deepEqual(recovery.decidePaymentRecovery(response), {
+      action: "recover_order",
+      orderId: 71,
+    });
+    assert.deepEqual(recovery.canSwitchPaymentMethod(response, "cod", false), {
+      allowed: false,
+      orderId: 71,
+    });
+  }
+});
+
+test("missing, malformed, unknown, and contradictory status responses fail closed", () => {
+  const malformedResponses = [
+    null,
+    {},
+    { status: "UNRESOLVED", checkoutWinner: null, orderId: null },
+    statusResponse("UNRESOLVED", null, null, "NEW_ATTEMPT"),
+    statusResponse("NO_ATTEMPT", null, null, "BLOCK"),
+    statusResponse("FAILED", null, null, "SAME_ATTEMPT"),
+    statusResponse("CREATED", null, null, "NEW_ATTEMPT"),
+    statusResponse("CAPTURED", "COD", 71),
+    statusResponse("COD_WON", "COD", null),
+    statusResponse("UNKNOWN_STATUS"),
+  ];
+  for (const response of malformedResponses) {
+    assert.deepEqual(recovery.decidePaymentRecovery(response), {
+      action: "block",
+      reason: "invalid",
+    });
+    assert.deepEqual(recovery.canSwitchPaymentMethod(response, "cod", false), {
+      allowed: false,
+      reason: "invalid",
+    });
+  }
 });
 
 test("clears only a matching failed attempt and preserves newer or unrelated attempts", () => {
@@ -218,6 +314,59 @@ test("legacy COD retry retains its historical prefixed identity", () => {
   assert.equal(recovery.codPaymentIdempotencyKey("checkout-legacy", "true"), "cod_checkout-legacy");
 });
 
+test("legacy COD FAILED retry preserves the authorized key after its attempt marker is cleared", () => {
+  const legacyMode = true;
+  const paymentAttemptKey = "attempt-legacy";
+  const authorizedKey = recovery.codCheckoutIdempotencyKey(
+    "checkout-legacy",
+    legacyMode,
+    paymentAttemptKey,
+  );
+  const storage = new Map([
+    ["draft", JSON.stringify({ idempotencyKey: "checkout-legacy", paymentAttemptKey })],
+  ]);
+  const storageAdapter = {
+    getItem: (key) => storage.get(key) ?? null,
+    setItem: (key, value) => storage.set(key, value),
+  };
+  const failedResponse = statusResponse("FAILED");
+  assert.deepEqual(recovery.authorizePaymentSubmission(failedResponse, "cod", true), {
+    action: "retry_new_attempt",
+  });
+  assert.equal(
+    recovery.clearMatchingPaymentAttempt(
+      storageAdapter,
+      "draft",
+      "checkout-legacy",
+      paymentAttemptKey,
+    ),
+    true,
+  );
+  const updatedDraft = JSON.parse(storage.get("draft"));
+  assert.equal(updatedDraft.paymentAttemptKey, undefined);
+  assert.equal(authorizedKey, "checkout-legacy");
+  assert.notEqual(
+    recovery.codCheckoutIdempotencyKey(
+      "checkout-legacy",
+      legacyMode,
+      updatedDraft.paymentAttemptKey,
+    ),
+    authorizedKey,
+  );
+
+  const codSubmit = paymentRouteSource.slice(
+    paymentRouteSource.indexOf("const submitCodOrder"),
+    paymentRouteSource.indexOf("const submitting"),
+  );
+  assert.match(codSubmit, /const codIdempotencyKey = codCheckoutIdempotencyKey\(/);
+  assert.match(
+    codSubmit,
+    /queryPaymentStatus\(\s*requestDraft,\s*useLegacyCodKey,\s*codIdempotencyKey,?\s*\)/,
+  );
+  assert.match(codSubmit, /idempotencyKey:\s*codIdempotencyKey/);
+  assert.equal((codSubmit.match(/codCheckoutIdempotencyKey\(/g) ?? []).length, 1);
+});
+
 test("new COD retry markers never activate legacy mode", () => {
   for (const marker of [
     recovery.createSharedCodRetryMarker("attempt-a"),
@@ -230,9 +379,7 @@ test("new COD retry markers never activate legacy mode", () => {
 test("confirmed COD recovery navigates to its existing order confirmation", () => {
   assert.equal(
     recovery.paymentRecoveryOrderUrl({
-      status: "COD_WON",
-      checkoutWinner: "COD",
-      orderId: 52,
+      ...statusResponse("COD_WON", "COD", 52),
     }),
     "/order-confirmation?orderId=52",
   );

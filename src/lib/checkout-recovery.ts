@@ -89,25 +89,68 @@ export function resolveCheckoutIdentity(
   return { idempotencyKey, checkoutFingerprint: fingerprint, reused: false };
 }
 
-export function decidePaymentRecovery(
-  response: RazorpayPaymentStatusResponse,
-): PaymentRecoveryDecision {
-  const status = response?.status;
-  const orderId = response?.orderId;
+export function decidePaymentRecovery(response: unknown): PaymentRecoveryDecision {
+  if (!isRecord(response)) return { action: "block", reason: "invalid" };
+  const { status, checkoutWinner, orderId, retryDisposition } = response;
   if (
-    (status === "AUTHORIZED" || status === "CAPTURED" || status === "COD_WON") &&
-    typeof orderId === "number" &&
-    Number.isSafeInteger(orderId) &&
-    orderId > 0
+    (checkoutWinner !== null && checkoutWinner !== "COD" && checkoutWinner !== "RAZORPAY") ||
+    (orderId !== null &&
+      (typeof orderId !== "number" || !Number.isSafeInteger(orderId) || orderId < 1)) ||
+    !["BLOCK", "NEW_ATTEMPT", "SAME_ATTEMPT"].includes(String(retryDisposition))
   ) {
-    return { action: "recover_order", orderId };
+    return { action: "block", reason: "invalid" };
   }
-  if (status === "MANUAL_REVIEW") return { action: "block", reason: "manual_review" };
-  if (status === "REFUNDED") return { action: "block", reason: "refunded" };
-  if (status === "UNRESOLVED") return { action: "block", reason: "unresolved" };
-  if (status === "CREATED") return { action: "retry_same_attempt" };
-  if (status === "FAILED") return { action: "retry_new_attempt" };
+
+  if (status === "UNRESOLVED") {
+    return retryDisposition === "BLOCK" && orderId === null
+      ? { action: "block", reason: "unresolved" }
+      : { action: "block", reason: "invalid" };
+  }
+  if (status === "NO_ATTEMPT" || status === "FAILED") {
+    return checkoutWinner === null && orderId === null && retryDisposition === "NEW_ATTEMPT"
+      ? { action: "retry_new_attempt" }
+      : { action: "block", reason: "invalid" };
+  }
+  if (status === "CREATED") {
+    return checkoutWinner === null && orderId === null && retryDisposition === "SAME_ATTEMPT"
+      ? { action: "retry_same_attempt" }
+      : { action: "block", reason: "invalid" };
+  }
+  if (status === "COD_WON" || status === "AUTHORIZED" || status === "CAPTURED") {
+    const expectedWinner = status === "COD_WON" ? "COD" : "RAZORPAY";
+    return checkoutWinner === expectedWinner &&
+      typeof orderId === "number" &&
+      Number.isSafeInteger(orderId) &&
+      orderId > 0 &&
+      retryDisposition === "BLOCK"
+      ? { action: "recover_order", orderId }
+      : { action: "block", reason: "invalid" };
+  }
+  if (status === "MANUAL_REVIEW" || status === "REFUNDED") {
+    return retryDisposition === "BLOCK"
+      ? {
+          action: "block",
+          reason: status === "MANUAL_REVIEW" ? "manual_review" : "refunded",
+        }
+      : { action: "block", reason: "invalid" };
+  }
   return { action: "block", reason: "invalid" };
+}
+
+export function authorizePaymentSubmission(
+  response: unknown,
+  paymentMethod: PaymentMethod,
+  hasStartedAttempt: boolean,
+): PaymentRecoveryDecision {
+  const decision = decidePaymentRecovery(response);
+  if (decision.action === "recover_order" || decision.action === "block") return decision;
+  if (!hasStartedAttempt && (!isRecord(response) || response.status !== "NO_ATTEMPT")) {
+    return { action: "block", reason: "invalid" };
+  }
+  if (paymentMethod === "cod" && decision.action === "retry_same_attempt") {
+    return { action: "block", reason: "unresolved" };
+  }
+  return decision;
 }
 
 export function isLegacyCodRetryMarker(marker: string | null | undefined): boolean {
@@ -123,6 +166,17 @@ export function codPaymentIdempotencyKey(
   retryMarker: string | null | undefined,
 ): string {
   return isLegacyCodRetryMarker(retryMarker) ? `cod_${idempotencyKey}` : idempotencyKey;
+}
+
+export function codCheckoutIdempotencyKey(
+  idempotencyKey: string,
+  useLegacyCodKey: boolean,
+  paymentAttemptKey?: string,
+): string {
+  return codPaymentIdempotencyKey(
+    idempotencyKey,
+    useLegacyCodKey && !paymentAttemptKey ? "true" : null,
+  );
 }
 
 export function paymentRecoveryOrderUrl(response: RazorpayPaymentStatusResponse): string | null {
@@ -157,12 +211,13 @@ export function canSwitchPaymentMethod(
   if (decision.action === "recover_order") {
     return { allowed: false, orderId: decision.orderId };
   }
-  if (decision.action === "block" && (decision.reason !== "unresolved" || hasStartedAttempt)) {
+  if (decision.action === "block") {
     return { allowed: false, reason: decision.reason };
   }
-  if (!hasStartedAttempt) return { allowed: true };
   if (decision.action === "retry_new_attempt") return { allowed: true };
-  if (decision.action === "retry_same_attempt") return { allowed: true };
+  if (decision.action === "retry_same_attempt") {
+    return { allowed: false, reason: "unresolved" };
+  }
   return { allowed: false, reason: "unresolved" };
 }
 
