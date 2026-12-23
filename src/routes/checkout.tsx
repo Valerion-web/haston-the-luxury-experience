@@ -10,7 +10,7 @@ import {
 import { useHastonCart } from "@/hooks/use-haston-cart";
 import { clearCustomerSession, useCustomerSession } from "@/hooks/use-customer-session";
 import { ApiError } from "@/lib/api-client";
-import { hastonApi } from "@/lib/haston-api";
+import { hastonApi, type RazorpayPaymentStatusResponse } from "@/lib/haston-api";
 import { useQuery } from "@tanstack/react-query";
 import { CouponSuggestions } from "@/components/checkout/CouponSuggestions";
 import { consumeCheckoutCouponSuggestion } from "@/lib/mock-commerce";
@@ -24,6 +24,12 @@ import {
   saveCheckoutAddressAsDefault,
   type CheckoutAddressDetails,
 } from "@/lib/checkout-address";
+import {
+  clearMatchingStorageMarker,
+  decidePaymentRecovery,
+  fingerprintCheckoutInputs,
+  resolveCheckoutIdentity,
+} from "@/lib/checkout-recovery";
 
 export const Route = createFileRoute("/checkout")({
   head: () => ({
@@ -57,6 +63,7 @@ function Checkout() {
   const [addressLabel, setAddressLabel] = useState("Home");
   const [isSavingAddress, setIsSavingAddress] = useState(false);
   const [addressSaveError, setAddressSaveError] = useState<string | null>(null);
+  const [checkoutRecoveryError, setCheckoutRecoveryError] = useState<string | null>(null);
   const [couponInput, setCouponInput] = useState("");
   const [appliedCouponCode, setAppliedCouponCode] = useState<string | null>(null);
   const [couponValidationAttempt, setCouponValidationAttempt] = useState(0);
@@ -129,6 +136,7 @@ function Checkout() {
     setCouponInput(trimmedCode);
     setAppliedCouponCode(trimmedCode);
     setCouponValidationAttempt((attempt) => attempt + 1);
+    setCheckoutRecoveryError(null);
   };
 
   const updateDetail = (field: keyof typeof details, value: string) => {
@@ -137,61 +145,169 @@ function Checkout() {
     setDetails((current) => ({ ...current, [field]: value }));
     setErrors((current) => ({ ...current, [field]: undefined }));
     setAddressSaveError(null);
+    setCheckoutRecoveryError(null);
   };
 
   const continueToPayment = async () => {
     if (addressSaveInFlight.current) return;
+    const checkoutSession = session;
+    if (!checkoutSession) return;
 
     const nextErrors = validateDetails(details);
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0 || cannotContinueToPayment) return;
 
-    if (updateSavedDefault || (saveAsDefault && !defaultAddressConflict)) {
-      if (saveAsDefault && !addressLabel.trim()) {
-        setAddressSaveError("Enter a label for this saved address.");
-        return;
-      }
-
-      addressSaveInFlight.current = true;
-      setIsSavingAddress(true);
-      setAddressSaveError(null);
-      try {
-        await saveCheckoutAddressAsDefault(
-          hastonApi,
-          buildSavedAddressInput(details, addressLabel),
-          updateSavedDefault,
-        );
-      } catch (saveError) {
-        if (saveError instanceof CheckoutDefaultAddressConflictError) {
-          setDefaultAddressConflict(true);
-          setSaveAsDefault(false);
-          setUpdateSavedDefault(false);
-          setAddressSaveError(null);
+    addressSaveInFlight.current = true;
+    setIsSavingAddress(true);
+    setCheckoutRecoveryError(null);
+    try {
+      if (updateSavedDefault || (saveAsDefault && !defaultAddressConflict)) {
+        if (saveAsDefault && !addressLabel.trim()) {
+          setAddressSaveError("Enter a label for this saved address.");
           return;
         }
-        setAddressSaveError(
-          saveError instanceof Error
-            ? saveError.message
-            : "Unable to save this address. Please try again.",
-        );
-        return;
-      } finally {
-        addressSaveInFlight.current = false;
-        setIsSavingAddress(false);
-      }
-    }
 
-    const address = buildCheckoutAddressSnapshot(details, details.email);
-    saveCheckoutDraft({
-      idempotencyKey: createCheckoutIdempotencyKey(),
-      paymentMethod: "razorpay",
-      shippingAddress: address,
-      billingAddress: address,
-      ...(couponTotals && appliedCouponCode
-        ? { couponCode: appliedCouponCode.trim() }
-        : {}),
-    });
-    window.location.assign("/payment");
+        setAddressSaveError(null);
+        try {
+          await saveCheckoutAddressAsDefault(
+            hastonApi,
+            buildSavedAddressInput(details, addressLabel),
+            updateSavedDefault,
+          );
+        } catch (saveError) {
+          if (saveError instanceof CheckoutDefaultAddressConflictError) {
+            setDefaultAddressConflict(true);
+            setSaveAsDefault(false);
+            setUpdateSavedDefault(false);
+            setAddressSaveError(null);
+            return;
+          }
+          setAddressSaveError(
+            saveError instanceof Error
+              ? saveError.message
+              : "Unable to save this address. Please try again.",
+          );
+          return;
+        }
+      }
+
+      const address = buildCheckoutAddressSnapshot(details, details.email);
+      const couponCode = couponTotals && appliedCouponCode ? appliedCouponCode.trim() : null;
+      const checkoutFingerprint = await fingerprintCheckoutInputs({
+        customerId: checkoutSession.id,
+        cart: cartItems.map((item) => ({
+          productId: item.product.backendId ?? item.product.id,
+          variantId: item.variant?.id ?? null,
+          quantity: item.quantity,
+        })),
+        shippingAddress: address,
+        billingAddress: address,
+        couponCode,
+      });
+      const previousDraft = readCheckoutDraft();
+      const previousCodRetryMarkerKey = previousDraft?.idempotencyKey
+        ? `haston_cod_retry:${previousDraft.idempotencyKey}`
+        : null;
+      const previousCodRetryMarker = previousCodRetryMarkerKey
+        ? sessionStorage.getItem(previousCodRetryMarkerKey)
+        : null;
+      const legacyCodRetry = previousCodRetryMarker === "true";
+      const hasPreviousAttempt = Boolean(
+        previousDraft?.razorpayRequestStarted ||
+        previousDraft?.paymentAttemptKey ||
+        previousDraft?.paymentId ||
+        previousDraft?.codRequestStarted ||
+        legacyCodRetry,
+      );
+      let previousStatus: RazorpayPaymentStatusResponse | null = null;
+      let previousDecision: ReturnType<typeof decidePaymentRecovery> | null = null;
+      if (previousDraft?.idempotencyKey && hasPreviousAttempt) {
+        previousStatus = await hastonApi.razorpayPaymentStatus({
+          idempotencyKey:
+            legacyCodRetry && !previousDraft.paymentAttemptKey
+              ? `cod_${previousDraft.idempotencyKey}`
+              : previousDraft.idempotencyKey,
+          ...(previousDraft.paymentAttemptKey
+            ? { paymentAttemptKey: previousDraft.paymentAttemptKey }
+            : {}),
+        });
+        previousDecision = decidePaymentRecovery(previousStatus);
+        if (previousDecision.action === "recover_order") {
+          window.location.assign(`/order-confirmation?orderId=${previousDecision.orderId}`);
+          return;
+        }
+        if (previousDecision.action === "block") {
+          setCheckoutRecoveryError(
+            previousDecision.reason === "manual_review"
+              ? "This checkout requires support review. Do not start another payment or order."
+              : "The previous checkout is still unresolved. Check its payment status before starting another attempt.",
+          );
+          return;
+        }
+        if (
+          previousDecision.action === "retry_same_attempt" &&
+          previousDraft.checkoutFingerprint !== checkoutFingerprint
+        ) {
+          setCheckoutRecoveryError(
+            "The previous payment attempt is still open. Restore its original checkout details before continuing.",
+          );
+          return;
+        }
+      }
+
+      if (previousDecision?.action === "retry_new_attempt" && previousCodRetryMarkerKey) {
+        const markerMatches =
+          previousCodRetryMarker === null
+            ? sessionStorage.getItem(previousCodRetryMarkerKey) === null
+            : clearMatchingStorageMarker(
+                sessionStorage,
+                previousCodRetryMarkerKey,
+                previousCodRetryMarker,
+              );
+        if (!markerMatches) {
+          setCheckoutRecoveryError(
+            "The previous checkout retry state changed. Refresh checkout and verify its status before continuing.",
+          );
+          return;
+        }
+      }
+
+      const identity = resolveCheckoutIdentity(previousDraft, checkoutFingerprint, () =>
+        createCheckoutIdempotencyKey(),
+      );
+      const reusePreviousAttempt =
+        identity.reused && previousDecision?.action === "retry_same_attempt";
+      saveCheckoutDraft({
+        ...(reusePreviousAttempt && previousDraft ? previousDraft : {}),
+        idempotencyKey: identity.idempotencyKey,
+        checkoutFingerprint: identity.checkoutFingerprint,
+        paymentMethod: "razorpay",
+        shippingAddress: address,
+        billingAddress: address,
+        ...(couponCode ? { couponCode } : {}),
+        ...(!reusePreviousAttempt
+          ? {
+              paymentAttemptKey: undefined,
+              paymentCartFingerprint: undefined,
+              paymentId: undefined,
+              razorpayOrderId: undefined,
+              razorpayRequestStarted: false,
+              codRequestStarted: false,
+              paymentRecoveryState: undefined,
+            }
+          : { paymentRecoveryState: undefined }),
+      });
+      window.location.assign("/payment");
+    } catch (recoveryError) {
+      setCheckoutRecoveryError(
+        recoveryError instanceof Error
+          ? recoveryError.message
+          : "Unable to verify the previous checkout. Do not start another attempt.",
+      );
+    } finally {
+      addressSaveInFlight.current = false;
+      setIsSavingAddress(false);
+    }
   };
 
   useEffect(() => {
@@ -431,6 +547,11 @@ function Checkout() {
               {addressSaveError}
             </p>
           )}
+          {checkoutRecoveryError && (
+            <p role="alert" className="mt-4 text-xs text-destructive">
+              {checkoutRecoveryError}
+            </p>
+          )}
 
           <div className="mt-6 flex justify-end">
             <LuxeButton
@@ -438,7 +559,7 @@ function Checkout() {
               disabled={cannotContinueToPayment || isSavingAddress}
               arrow
             >
-              {isSavingAddress ? "Saving address..." : "Continue to payment"}
+              {isSavingAddress ? "Checking checkout..." : "Continue to payment"}
             </LuxeButton>
           </div>
         </div>

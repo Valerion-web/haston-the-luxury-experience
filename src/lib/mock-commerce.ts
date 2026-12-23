@@ -2,10 +2,13 @@ export type PaymentMethod = "razorpay";
 
 export type OrderDraft = {
   idempotencyKey: string;
+  checkoutFingerprint?: string;
   paymentAttemptKey?: string;
   couponCode?: string;
   paymentCartFingerprint?: string;
   paymentRecoveryState?: "restart_checkout" | "verification_unresolved";
+  razorpayRequestStarted?: boolean;
+  codRequestStarted?: boolean;
   paymentMethod: PaymentMethod;
   shippingAddress?: Record<string, string>;
   billingAddress?: Record<string, string>;
