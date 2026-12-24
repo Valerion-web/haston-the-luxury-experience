@@ -8,7 +8,7 @@ type PaymentRecoveryDecision =
   | { action: "retry_new_attempt" }
   | { action: "block"; reason: "unresolved" | "manual_review" | "refunded" | "invalid" };
 
-type CheckoutFingerprintInput = {
+export type CheckoutFingerprintInput = {
   customerId: number | string;
   cart: Array<{
     productId: number | string;
@@ -25,6 +25,32 @@ type CheckoutIdentity = {
   checkoutFingerprint: string;
   reused: boolean;
 };
+
+type CheckoutDraftIdentity = {
+  idempotencyKey?: string;
+  checkoutFingerprint?: string;
+};
+
+export type CheckoutRecoveryFlowResult =
+  | { action: "recover_order"; orderId: number }
+  | {
+      action: "continue";
+      identity: CheckoutIdentity;
+      previousDecision: PaymentRecoveryDecision | null;
+      recoveredOrderId?: number;
+    }
+  | {
+      action: "block";
+      reason:
+        | "invalid_fingerprint"
+        | "changed_during_status"
+        | "untrusted_previous_fingerprint"
+        | "same_attempt_fingerprint_mismatch"
+        | "payment_blocked"
+        | "retry_marker_changed";
+      previousDecision?: PaymentRecoveryDecision;
+      recoveredOrderId?: number;
+    };
 
 type PaymentMethod = "razorpay" | "cod";
 
@@ -87,6 +113,118 @@ export function resolveCheckoutIdentity(
     throw new Error("A valid checkout identity could not be generated.");
   }
   return { idempotencyKey, checkoutFingerprint: fingerprint, reused: false };
+}
+
+const isValidCheckoutFingerprint = (fingerprint: unknown): fingerprint is string =>
+  typeof fingerprint === "string" && /^[a-f0-9]{64}$/.test(fingerprint);
+
+export async function resolveCheckoutRecoveryFlow({
+  previousDraft,
+  currentFingerprint,
+  hasPreviousAttempt,
+  queryPaymentStatus,
+  readCurrentFingerprint,
+  clearPreviousRetryMarker,
+  createKey,
+}: {
+  previousDraft: CheckoutDraftIdentity | null;
+  currentFingerprint: string;
+  hasPreviousAttempt: boolean;
+  queryPaymentStatus?: () => Promise<unknown>;
+  readCurrentFingerprint?: () => Promise<string>;
+  clearPreviousRetryMarker?: () => boolean;
+  createKey: () => string;
+}): Promise<CheckoutRecoveryFlowResult> {
+  if (!isValidCheckoutFingerprint(currentFingerprint)) {
+    return { action: "block", reason: "invalid_fingerprint" };
+  }
+
+  let previousDecision: PaymentRecoveryDecision | null = null;
+  if (hasPreviousAttempt) {
+    if (!previousDraft?.idempotencyKey || !queryPaymentStatus || !readCurrentFingerprint) {
+      return { action: "block", reason: "invalid_fingerprint" };
+    }
+
+    previousDecision = decidePaymentRecovery(await queryPaymentStatus());
+    const recoveredOrderId =
+      previousDecision.action === "recover_order" ? previousDecision.orderId : undefined;
+    const latestFingerprint = await readCurrentFingerprint();
+    if (
+      !isValidCheckoutFingerprint(latestFingerprint) ||
+      latestFingerprint !== currentFingerprint
+    ) {
+      return {
+        action: "block",
+        reason: "changed_during_status",
+        previousDecision,
+        ...(recoveredOrderId ? { recoveredOrderId } : {}),
+      };
+    }
+
+    if (previousDecision.action === "block") {
+      return { action: "block", reason: "payment_blocked", previousDecision };
+    }
+
+    if (previousDecision.action === "recover_order") {
+      if (!isValidCheckoutFingerprint(previousDraft.checkoutFingerprint)) {
+        return {
+          action: "block",
+          reason: "untrusted_previous_fingerprint",
+          previousDecision,
+          recoveredOrderId,
+        };
+      }
+
+      if (previousDraft.checkoutFingerprint === currentFingerprint) {
+        return { action: "recover_order", orderId: previousDecision.orderId };
+      }
+
+      if (!clearPreviousRetryMarker || !clearPreviousRetryMarker()) {
+        return {
+          action: "block",
+          reason: "retry_marker_changed",
+          previousDecision,
+          recoveredOrderId,
+        };
+      }
+
+      return {
+        action: "continue",
+        identity: resolveCheckoutIdentity(previousDraft, currentFingerprint, createKey),
+        previousDecision,
+        recoveredOrderId,
+      };
+    }
+
+    if (
+      previousDecision.action === "retry_same_attempt" &&
+      (!isValidCheckoutFingerprint(previousDraft.checkoutFingerprint) ||
+        previousDraft.checkoutFingerprint !== currentFingerprint)
+    ) {
+      return {
+        action: "block",
+        reason: "same_attempt_fingerprint_mismatch",
+        previousDecision,
+      };
+    }
+
+    if (
+      previousDecision.action === "retry_new_attempt" &&
+      (!clearPreviousRetryMarker || !clearPreviousRetryMarker())
+    ) {
+      return {
+        action: "block",
+        reason: "retry_marker_changed",
+        previousDecision,
+      };
+    }
+  }
+
+  return {
+    action: "continue",
+    identity: resolveCheckoutIdentity(previousDraft, currentFingerprint, createKey),
+    previousDecision,
+  };
 }
 
 export function decidePaymentRecovery(response: unknown): PaymentRecoveryDecision {
