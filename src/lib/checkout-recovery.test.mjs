@@ -9,6 +9,10 @@ const paymentRouteSource = await readFile(
   new URL("../routes/payment.tsx", import.meta.url),
   "utf8",
 );
+const checkoutRouteSource = await readFile(
+  new URL("../routes/checkout.tsx", import.meta.url),
+  "utf8",
+);
 const { outputText, diagnostics = [] } = ts.transpileModule(source, {
   reportDiagnostics: true,
   compilerOptions: {
@@ -51,6 +55,149 @@ const statusResponse = (
       ? "SAME_ATTEMPT"
       : "BLOCK",
 ) => ({ status, checkoutWinner, orderId, retryDisposition });
+
+const recoveryFingerprintA = "a".repeat(64);
+const recoveryFingerprintB = "b".repeat(64);
+const recoveredCodStatus = statusResponse("COD_WON", "COD", 42);
+
+test("checkout flow recovers the existing order when the saved and current fingerprints match", async () => {
+  let created = 0;
+  let cleared = 0;
+  const result = await recovery.resolveCheckoutRecoveryFlow({
+    previousDraft: {
+      idempotencyKey: "checkout-original",
+      checkoutFingerprint: recoveryFingerprintA,
+    },
+    currentFingerprint: recoveryFingerprintA,
+    hasPreviousAttempt: true,
+    queryPaymentStatus: async () => recoveredCodStatus,
+    readCurrentFingerprint: async () => recoveryFingerprintA,
+    clearPreviousRetryMarker: () => {
+      cleared += 1;
+      return true;
+    },
+    createKey: () => {
+      created += 1;
+      return "checkout-new";
+    },
+  });
+
+  assert.deepEqual(result, { action: "recover_order", orderId: 42 });
+  assert.equal(created, 0);
+  assert.equal(cleared, 0);
+});
+
+test("checkout flow does not use a recovered order for different checkout inputs", async () => {
+  const result = await recovery.resolveCheckoutRecoveryFlow({
+    previousDraft: {
+      idempotencyKey: "checkout-original",
+      checkoutFingerprint: recoveryFingerprintA,
+    },
+    currentFingerprint: recoveryFingerprintB,
+    hasPreviousAttempt: true,
+    queryPaymentStatus: async () => recoveredCodStatus,
+    readCurrentFingerprint: async () => recoveryFingerprintB,
+    clearPreviousRetryMarker: () => true,
+    createKey: () => "checkout-fresh",
+  });
+
+  assert.equal(result.action, "continue");
+  assert.equal(result.recoveredOrderId, 42);
+  assert.notEqual(result.identity.idempotencyKey, "checkout-original");
+  assert.equal(result.identity.checkoutFingerprint, recoveryFingerprintB);
+});
+
+test("changed confirmed checkout clears only its matching retry marker before making a new identity", async () => {
+  const sequence = [];
+  const result = await recovery.resolveCheckoutRecoveryFlow({
+    previousDraft: {
+      idempotencyKey: "checkout-original",
+      checkoutFingerprint: recoveryFingerprintA,
+    },
+    currentFingerprint: recoveryFingerprintB,
+    hasPreviousAttempt: true,
+    queryPaymentStatus: async () => recoveredCodStatus,
+    readCurrentFingerprint: async () => recoveryFingerprintB,
+    clearPreviousRetryMarker: () => {
+      sequence.push("marker");
+      return true;
+    },
+    createKey: () => {
+      sequence.push("identity");
+      return "checkout-fresh";
+    },
+  });
+
+  assert.equal(result.action, "continue");
+  assert.equal(result.identity.idempotencyKey, "checkout-fresh");
+  assert.equal(result.identity.reused, false);
+  assert.deepEqual(sequence, ["marker", "identity"]);
+});
+
+test("checkout flow blocks a recovered order when the saved fingerprint is missing", async () => {
+  let created = 0;
+  const result = await recovery.resolveCheckoutRecoveryFlow({
+    previousDraft: { idempotencyKey: "checkout-legacy" },
+    currentFingerprint: recoveryFingerprintA,
+    hasPreviousAttempt: true,
+    queryPaymentStatus: async () => recoveredCodStatus,
+    readCurrentFingerprint: async () => recoveryFingerprintA,
+    clearPreviousRetryMarker: () => true,
+    createKey: () => {
+      created += 1;
+      return "checkout-new";
+    },
+  });
+
+  assert.deepEqual(result, {
+    action: "block",
+    reason: "untrusted_previous_fingerprint",
+    previousDecision: { action: "recover_order", orderId: 42 },
+    recoveredOrderId: 42,
+  });
+  assert.equal(created, 0);
+});
+
+test("checkout flow rejects a fingerprint that changes while status is pending", async () => {
+  let currentFingerprint = recoveryFingerprintA;
+  let created = 0;
+  let resolveStatus;
+  const statusPromise = new Promise((resolve) => {
+    resolveStatus = resolve;
+  });
+  const resultPromise = recovery.resolveCheckoutRecoveryFlow({
+    previousDraft: {
+      idempotencyKey: "checkout-original",
+      checkoutFingerprint: recoveryFingerprintA,
+    },
+    currentFingerprint: recoveryFingerprintA,
+    hasPreviousAttempt: true,
+    queryPaymentStatus: () => statusPromise,
+    readCurrentFingerprint: async () => currentFingerprint,
+    clearPreviousRetryMarker: () => true,
+    createKey: () => {
+      created += 1;
+      return "checkout-new";
+    },
+  });
+
+  currentFingerprint = recoveryFingerprintB;
+  resolveStatus(recoveredCodStatus);
+  const result = await resultPromise;
+
+  assert.equal(result.action, "block");
+  assert.equal(result.reason, "changed_during_status");
+  assert.equal(result.recoveredOrderId, 42);
+  assert.equal(created, 0);
+});
+
+test("checkout route uses the asynchronous recovery flow and exposes recovered orders", () => {
+  assert.match(checkoutRouteSource, /resolveCheckoutRecoveryFlow\(/);
+  assert.match(checkoutRouteSource, /readCurrentFingerprint:\s*async\s*\(\)\s*=>/);
+  assert.match(checkoutRouteSource, /if \(recoveryFlow\.action === "block"\)/);
+  assert.match(checkoutRouteSource, /if \(recoveryFlow\.action === "recover_order"\)/);
+  assert.match(checkoutRouteSource, /View the previously confirmed order/);
+});
 
 test("reuses checkout identity for matching checkout inputs", async () => {
   const fingerprint = await recovery.fingerprintCheckoutInputs(checkoutInputs, webcrypto);

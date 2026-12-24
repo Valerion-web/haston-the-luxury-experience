@@ -10,7 +10,7 @@ import {
 import { useHastonCart } from "@/hooks/use-haston-cart";
 import { clearCustomerSession, useCustomerSession } from "@/hooks/use-customer-session";
 import { ApiError } from "@/lib/api-client";
-import { hastonApi, type RazorpayPaymentStatusResponse } from "@/lib/haston-api";
+import { hastonApi } from "@/lib/haston-api";
 import { useQuery } from "@tanstack/react-query";
 import { CouponSuggestions } from "@/components/checkout/CouponSuggestions";
 import { consumeCheckoutCouponSuggestion } from "@/lib/mock-commerce";
@@ -26,9 +26,9 @@ import {
 } from "@/lib/checkout-address";
 import {
   clearMatchingStorageMarker,
-  decidePaymentRecovery,
   fingerprintCheckoutInputs,
-  resolveCheckoutIdentity,
+  resolveCheckoutRecoveryFlow,
+  type CheckoutFingerprintInput,
 } from "@/lib/checkout-recovery";
 
 export const Route = createFileRoute("/checkout")({
@@ -64,6 +64,7 @@ function Checkout() {
   const [isSavingAddress, setIsSavingAddress] = useState(false);
   const [addressSaveError, setAddressSaveError] = useState<string | null>(null);
   const [checkoutRecoveryError, setCheckoutRecoveryError] = useState<string | null>(null);
+  const [recoveredOrderId, setRecoveredOrderId] = useState<number | null>(null);
   const [couponInput, setCouponInput] = useState("");
   const [appliedCouponCode, setAppliedCouponCode] = useState<string | null>(null);
   const [couponValidationAttempt, setCouponValidationAttempt] = useState(0);
@@ -129,6 +130,25 @@ function Checkout() {
     [400, 404, 422].includes(couponTotalsQuery.error.status)
       ? "That coupon code is invalid or unavailable."
       : "We couldn't validate this code. Please check your connection and try again.";
+  const buildCheckoutFingerprintInput = (): CheckoutFingerprintInput | null => {
+    if (!session) return null;
+    const address = buildCheckoutAddressSnapshot(details, details.email);
+    return {
+      customerId: session.id,
+      cart: cartItems.map((item) => ({
+        productId: item.product.backendId ?? item.product.id,
+        variantId: item.variant?.id ?? null,
+        quantity: item.quantity,
+      })),
+      shippingAddress: address,
+      billingAddress: address,
+      couponCode: couponTotals && appliedCouponCode ? appliedCouponCode.trim() : null,
+    };
+  };
+  const checkoutFingerprintInputRef = useRef<CheckoutFingerprintInput | null>(null);
+  useEffect(() => {
+    checkoutFingerprintInputRef.current = buildCheckoutFingerprintInput();
+  });
 
   const applyCouponCode = (couponCode: string) => {
     const trimmedCode = couponCode.trim();
@@ -193,7 +213,7 @@ function Checkout() {
 
       const address = buildCheckoutAddressSnapshot(details, details.email);
       const couponCode = couponTotals && appliedCouponCode ? appliedCouponCode.trim() : null;
-      const checkoutFingerprint = await fingerprintCheckoutInputs({
+      const currentFingerprintInput: CheckoutFingerprintInput = {
         customerId: checkoutSession.id,
         cart: cartItems.map((item) => ({
           productId: item.product.backendId ?? item.product.id,
@@ -203,7 +223,8 @@ function Checkout() {
         shippingAddress: address,
         billingAddress: address,
         couponCode,
-      });
+      };
+      const checkoutFingerprint = await fingerprintCheckoutInputs(currentFingerprintInput);
       const previousDraft = readCheckoutDraft();
       const previousCodRetryMarkerKey = previousDraft?.idempotencyKey
         ? `haston_cod_retry:${previousDraft.idempotencyKey}`
@@ -219,62 +240,71 @@ function Checkout() {
         previousDraft?.codRequestStarted ||
         legacyCodRetry,
       );
-      let previousStatus: RazorpayPaymentStatusResponse | null = null;
-      let previousDecision: ReturnType<typeof decidePaymentRecovery> | null = null;
-      if (previousDraft?.idempotencyKey && hasPreviousAttempt) {
-        previousStatus = await hastonApi.razorpayPaymentStatus({
-          idempotencyKey:
-            legacyCodRetry && !previousDraft.paymentAttemptKey
-              ? `cod_${previousDraft.idempotencyKey}`
-              : previousDraft.idempotencyKey,
-          ...(previousDraft.paymentAttemptKey
-            ? { paymentAttemptKey: previousDraft.paymentAttemptKey }
-            : {}),
-        });
-        previousDecision = decidePaymentRecovery(previousStatus);
-        if (previousDecision.action === "recover_order") {
-          window.location.assign(`/order-confirmation?orderId=${previousDecision.orderId}`);
-          return;
-        }
-        if (previousDecision.action === "block") {
-          setCheckoutRecoveryError(
-            previousDecision.reason === "manual_review"
-              ? "This checkout requires support review. Do not start another payment or order."
-              : "The previous checkout is still unresolved. Check its payment status before starting another attempt.",
-          );
-          return;
-        }
-        if (
-          previousDecision.action === "retry_same_attempt" &&
-          previousDraft.checkoutFingerprint !== checkoutFingerprint
-        ) {
-          setCheckoutRecoveryError(
-            "The previous payment attempt is still open. Restore its original checkout details before continuing.",
-          );
-          return;
-        }
-      }
-
-      if (previousDecision?.action === "retry_new_attempt" && previousCodRetryMarkerKey) {
-        const markerMatches =
-          previousCodRetryMarker === null
+      const recoveryFlow = await resolveCheckoutRecoveryFlow({
+        previousDraft,
+        currentFingerprint: checkoutFingerprint,
+        hasPreviousAttempt,
+        queryPaymentStatus: () =>
+          previousDraft?.idempotencyKey
+            ? hastonApi.razorpayPaymentStatus({
+                idempotencyKey:
+                  legacyCodRetry && !previousDraft.paymentAttemptKey
+                    ? `cod_${previousDraft.idempotencyKey}`
+                    : previousDraft.idempotencyKey,
+                ...(previousDraft.paymentAttemptKey
+                  ? { paymentAttemptKey: previousDraft.paymentAttemptKey }
+                  : {}),
+              })
+            : Promise.resolve(null),
+        readCurrentFingerprint: async () => {
+          const latestInputs = checkoutFingerprintInputRef.current;
+          return latestInputs ? fingerprintCheckoutInputs(latestInputs) : "";
+        },
+        clearPreviousRetryMarker: () => {
+          if (!previousCodRetryMarkerKey) return true;
+          return previousCodRetryMarker === null
             ? sessionStorage.getItem(previousCodRetryMarkerKey) === null
             : clearMatchingStorageMarker(
                 sessionStorage,
                 previousCodRetryMarkerKey,
                 previousCodRetryMarker,
               );
-        if (!markerMatches) {
-          setCheckoutRecoveryError(
-            "The previous checkout retry state changed. Refresh checkout and verify its status before continuing.",
-          );
-          return;
+        },
+        createKey: createCheckoutIdempotencyKey,
+      });
+
+      if (recoveryFlow.action === "block") {
+        if (recoveryFlow.recoveredOrderId) {
+          setRecoveredOrderId(recoveryFlow.recoveredOrderId);
         }
+        const blockedReason =
+          recoveryFlow.previousDecision?.action === "block"
+            ? recoveryFlow.previousDecision.reason
+            : null;
+        setCheckoutRecoveryError(
+          recoveryFlow.reason === "changed_during_status"
+            ? "Your checkout changed while we checked the previous order. No new payment was started. Review the confirmed order and try again."
+            : recoveryFlow.reason === "untrusted_previous_fingerprint"
+              ? "A previous order was confirmed, but its saved checkout details cannot be verified. No new payment was started."
+              : recoveryFlow.reason === "same_attempt_fingerprint_mismatch"
+                ? "The previous payment attempt is still open. Restore its original checkout details before continuing."
+                : recoveryFlow.reason === "retry_marker_changed"
+                  ? "The previous checkout retry state changed. Refresh checkout and verify its status before continuing."
+                  : recoveryFlow.reason === "payment_blocked" && blockedReason === "manual_review"
+                    ? "This checkout requires support review. Do not start another payment or order."
+                    : recoveryFlow.reason === "payment_blocked"
+                      ? "The previous checkout is still unresolved. Check its payment status before starting another attempt."
+                      : "We couldn't safely verify this checkout. No new payment was started.",
+        );
+        return;
       }
 
-      const identity = resolveCheckoutIdentity(previousDraft, checkoutFingerprint, () =>
-        createCheckoutIdempotencyKey(),
-      );
+      if (recoveryFlow.action === "recover_order") {
+        window.location.assign(`/order-confirmation?orderId=${recoveryFlow.orderId}`);
+        return;
+      }
+
+      const { identity, previousDecision } = recoveryFlow;
       const reusePreviousAttempt =
         identity.reused && previousDecision?.action === "retry_same_attempt";
       saveCheckoutDraft({
@@ -297,6 +327,10 @@ function Checkout() {
             }
           : { paymentRecoveryState: undefined }),
       });
+      if (recoveryFlow.recoveredOrderId) {
+        setRecoveredOrderId(recoveryFlow.recoveredOrderId);
+        return;
+      }
       window.location.assign("/payment");
     } catch (recoveryError) {
       setCheckoutRecoveryError(
@@ -548,8 +582,30 @@ function Checkout() {
             </p>
           )}
           {checkoutRecoveryError && (
-            <p role="alert" className="mt-4 text-xs text-destructive">
-              {checkoutRecoveryError}
+            <div role="alert" className="mt-4 space-y-2 text-xs text-destructive">
+              <p>{checkoutRecoveryError}</p>
+              {recoveredOrderId && (
+                <Link
+                  to="/order-confirmation"
+                  search={{ orderId: recoveredOrderId }}
+                  className="underline underline-offset-4"
+                >
+                  View the previously confirmed order
+                </Link>
+              )}
+            </div>
+          )}
+          {recoveredOrderId && !checkoutRecoveryError && (
+            <p role="status" className="mt-4 text-xs text-muted-foreground">
+              Your earlier order remains available.{" "}
+              <Link
+                to="/order-confirmation"
+                search={{ orderId: recoveredOrderId }}
+                className="underline underline-offset-4"
+              >
+                View the confirmed order
+              </Link>
+              . Your current checkout is saved separately; continue to payment when ready.
             </p>
           )}
 
