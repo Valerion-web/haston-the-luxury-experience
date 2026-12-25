@@ -291,6 +291,69 @@ export function authorizePaymentSubmission(
   return decision;
 }
 
+export async function runCodSubmissionPreflight<T>({
+  readStatus,
+  onRecoveryError,
+  onBackendPreflight,
+  onConfirmedOrder,
+  onRetryableStatus,
+  submit,
+}: {
+  readStatus: () => Promise<RazorpayPaymentStatusResponse>;
+  onRecoveryError?: (error: unknown) => void;
+  onBackendPreflight?: (
+    response: RazorpayPaymentStatusResponse | null,
+    decision: PaymentRecoveryDecision | null,
+  ) => void;
+  onConfirmedOrder: (response: RazorpayPaymentStatusResponse, orderId: number) => Promise<void>;
+  onRetryableStatus: (response: RazorpayPaymentStatusResponse) => Promise<boolean>;
+  submit: (
+    response: RazorpayPaymentStatusResponse | null,
+    decision: PaymentRecoveryDecision | null,
+  ) => Promise<T>;
+}): Promise<
+  | { action: "recovered"; orderId: number }
+  | { action: "stopped" }
+  | {
+      action: "submitted";
+      response: RazorpayPaymentStatusResponse | null;
+      decision: PaymentRecoveryDecision | null;
+      result: T;
+    }
+> {
+  let response: RazorpayPaymentStatusResponse;
+  try {
+    response = await readStatus();
+  } catch (error) {
+    onRecoveryError?.(error);
+    return {
+      action: "submitted",
+      response: null,
+      decision: null,
+      result: await submit(null, null),
+    };
+  }
+
+  const decision = decidePaymentRecovery(response);
+  if (decision.action === "recover_order") {
+    await onConfirmedOrder(response, decision.orderId);
+    return { action: "recovered", orderId: decision.orderId };
+  }
+  if (decision.action === "retry_new_attempt" && !(await onRetryableStatus(response))) {
+    return { action: "stopped" };
+  }
+  if (decision.action !== "retry_new_attempt") {
+    onBackendPreflight?.(response, decision);
+  }
+
+  return {
+    action: "submitted",
+    response,
+    decision,
+    result: await submit(response, decision),
+  };
+}
+
 export function isLegacyCodRetryMarker(marker: string | null | undefined): boolean {
   return marker === "true";
 }
@@ -341,20 +404,25 @@ export function clearMatchingStorageMarker(
 }
 
 export function canSwitchPaymentMethod(
-  response: RazorpayPaymentStatusResponse,
+  response: RazorpayPaymentStatusResponse | null,
   target: PaymentMethod,
-  hasStartedAttempt: boolean,
+  canResumeRazorpayAttempt: boolean,
 ): PaymentMethodSwitchResult {
-  const decision = decidePaymentRecovery(response);
+  const decision = response
+    ? decidePaymentRecovery(response)
+    : { action: "block" as const, reason: "invalid" as const };
   if (decision.action === "recover_order") {
     return { allowed: false, orderId: decision.orderId };
   }
+  if (target === "cod") return { allowed: true };
   if (decision.action === "block") {
     return { allowed: false, reason: decision.reason };
   }
   if (decision.action === "retry_new_attempt") return { allowed: true };
   if (decision.action === "retry_same_attempt") {
-    return { allowed: false, reason: "unresolved" };
+    return target === "razorpay" && canResumeRazorpayAttempt
+      ? { allowed: true }
+      : { allowed: false, reason: "unresolved" };
   }
   return { allowed: false, reason: "unresolved" };
 }

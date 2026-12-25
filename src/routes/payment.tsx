@@ -36,6 +36,7 @@ import {
   decidePaymentRecovery,
   isLegacyCodRetryMarker,
   paymentRecoveryOrderUrl,
+  runCodSubmissionPreflight,
   runWithCheckoutAttemptLock,
 } from "@/lib/checkout-recovery";
 
@@ -363,11 +364,22 @@ function Payment() {
 
   const switchPaymentMethod = async (target: CheckoutPaymentMethod) => {
     if (!draft || target === selectedPaymentMethod || recoveryChecking) return;
+    if (target === "cod") {
+      const permission = canSwitchPaymentMethod(null, target, false);
+      if (permission.allowed) {
+        setSelectedPaymentMethod(target);
+        setRecoveryBlocked(false);
+        setRecoveryMessage("The server will verify any previous payment before accepting COD.");
+      }
+      return;
+    }
     setRecoveryChecking(true);
     setRecoveryMessage("");
     try {
       const response = await queryPaymentStatus(draft);
-      const permission = canSwitchPaymentMethod(response, target, hasStartedAttempt(draft));
+      const canResumeRazorpayAttempt =
+        draft.paymentMethod === "razorpay" && Boolean(draft.paymentAttemptKey);
+      const permission = canSwitchPaymentMethod(response, target, canResumeRazorpayAttempt);
       if ("orderId" in permission) {
         window.location.assign(`/order-confirmation?orderId=${permission.orderId}`);
         return;
@@ -416,7 +428,7 @@ function Payment() {
       typeof navigator !== "undefined" ? navigator.locks : undefined,
       draft?.idempotencyKey || "uninitialized",
       async () => {
-        if (codActionLocked.current || !draft || !recoveryReady || recoveryBlocked) return;
+        if (codActionLocked.current || !draft || !recoveryReady || recoveryChecking) return;
         codActionLocked.current = true;
         setCodSubmitting(true);
         setCodError("");
@@ -434,78 +446,83 @@ function Payment() {
             useLegacyCodKey,
             requestDraft.paymentAttemptKey,
           );
-          const response = await queryPaymentStatus(
-            requestDraft,
-            useLegacyCodKey,
-            codIdempotencyKey,
-          );
-          const authorization = authorizePaymentSubmission(response, "cod", started);
-          if (authorization.action === "recover_order") {
-            await applyPaymentStatus(requestDraft, response);
-            return;
-          }
-          if (authorization.action === "block") {
-            setRecoveryBlocked(true);
-            setRecoveryMessage(
-              "The backend did not confirm that a new COD attempt is safe. Check the checkout status before retrying.",
-            );
-            return;
-          }
-          const decision = await applyPaymentStatus(requestDraft, response);
-          if (decision.action !== authorization.action) return;
-          if (decision.action === "retry_new_attempt" && started) {
-            if (!clearCodRetryMarker(requestDraft)) {
-              setRecoveryBlocked(true);
+          await runCodSubmissionPreflight({
+            readStatus: () => queryPaymentStatus(requestDraft, useLegacyCodKey, codIdempotencyKey),
+            onRecoveryError: () => {
+              setRecoveryBlocked(false);
               setRecoveryMessage(
-                "The COD retry marker changed while being checked. Do not retry this checkout.",
+                "Browser recovery could not verify the previous payment. The server will check it before accepting COD.",
               );
-              return;
-            }
-          }
-          requestDraft = readCheckoutDraft() ?? requestDraft;
-
-          const currentCart = await refetchCart();
-          if (currentCart.error || !currentCart.data) {
-            throw currentCart.error || new Error("Unable to confirm your current bag.");
-          }
-          if (currentCart.data.items.length === 0) {
-            throw new Error("Your bag is empty. Return to checkout before placing an order.");
-          }
-          const codItems = currentCart.data.items.map((item) => ({
-            slug: item.product.slug,
-            size: item.variant?.size ?? "",
-            color: item.variant?.color ?? "",
-            quantity: item.quantity,
-          }));
-          requestDraft = {
-            ...requestDraft,
-            codRequestStarted: true,
-            paymentRecoveryState: undefined,
-          };
-          saveCheckoutDraft(requestDraft);
-          setDraft(requestDraft);
-          requestStarted = true;
-          const result = await hastonApi.createCodOrder({
-            idempotencyKey: codIdempotencyKey,
-            items: codItems,
-            shippingAddress: requestDraft.shippingAddress || {},
-            billingAddress: requestDraft.billingAddress || requestDraft.shippingAddress || {},
-            ...(couponCode ? { couponCode } : {}),
+            },
+            onBackendPreflight: () => {
+              setRecoveryBlocked(false);
+              setRecoveryMessage(
+                "The server will verify any previous payment before accepting COD.",
+              );
+            },
+            onConfirmedOrder: async (response) => {
+              await applyPaymentStatus(requestDraft, response);
+            },
+            onRetryableStatus: async (response) => {
+              const decision = await applyPaymentStatus(requestDraft, response);
+              if (decision.action !== "retry_new_attempt") return false;
+              if (started && !clearCodRetryMarker(requestDraft)) {
+                setRecoveryBlocked(true);
+                setRecoveryMessage(
+                  "The COD retry marker changed while being checked. Do not retry this checkout.",
+                );
+                return false;
+              }
+              requestDraft = readCheckoutDraft() ?? requestDraft;
+              return true;
+            },
+            submit: async () => {
+              requestDraft = readCheckoutDraft() ?? requestDraft;
+              const currentCart = await refetchCart();
+              if (currentCart.error || !currentCart.data) {
+                throw currentCart.error || new Error("Unable to confirm your current bag.");
+              }
+              if (currentCart.data.items.length === 0) {
+                throw new Error("Your bag is empty. Return to checkout before placing an order.");
+              }
+              const codItems = currentCart.data.items.map((item) => ({
+                slug: item.product.slug,
+                size: item.variant?.size ?? "",
+                color: item.variant?.color ?? "",
+                quantity: item.quantity,
+              }));
+              requestDraft = {
+                ...requestDraft,
+                codRequestStarted: true,
+                paymentRecoveryState: undefined,
+              };
+              saveCheckoutDraft(requestDraft);
+              setDraft(requestDraft);
+              requestStarted = true;
+              const result = await hastonApi.createCodOrder({
+                idempotencyKey: codIdempotencyKey,
+                items: codItems,
+                shippingAddress: requestDraft.shippingAddress || {},
+                billingAddress: requestDraft.billingAddress || requestDraft.shippingAddress || {},
+                ...(couponCode ? { couponCode } : {}),
+              });
+              if (
+                result.success !== true ||
+                !Number.isSafeInteger(result.orderId) ||
+                result.orderId <= 0
+              ) {
+                const retryMarker = requireCodRetry(requestDraft);
+                setCodError(
+                  "We couldn't confirm the COD order response. Check its status before retrying.",
+                );
+                await refreshPaymentStatus(requestDraft, useLegacyCodKey, retryMarker);
+                return;
+              }
+              clearCodRetryMarker(requestDraft);
+              window.location.assign(`/order-confirmation?orderId=${result.orderId}`);
+              return result;
+            },
           });
-          if (
-            result.success !== true ||
-            !Number.isSafeInteger(result.orderId) ||
-            result.orderId <= 0
-          ) {
-            const retryMarker = requireCodRetry(requestDraft);
-            setCodError(
-              "We couldn't confirm the COD order response. Check its status before retrying.",
-            );
-            await refreshPaymentStatus(requestDraft, useLegacyCodKey, retryMarker);
-            return;
-          }
-          clearCodRetryMarker(requestDraft);
-          window.location.assign(`/order-confirmation?orderId=${result.orderId}`);
         } catch (codSubmissionError) {
           const definitiveRejection =
             codSubmissionError instanceof ApiError &&
@@ -662,7 +679,11 @@ function Payment() {
     );
   }
   if (totalsQuery.isFetching || !totalsQuery.data) {
-    return <p className="mx-auto grid min-h-[70vh] max-w-2xl place-items-center px-6 py-16 text-sm text-muted-foreground">Loading your payment summary...</p>;
+    return (
+      <p className="mx-auto grid min-h-[70vh] max-w-2xl place-items-center px-6 py-16 text-sm text-muted-foreground">
+        Loading your payment summary...
+      </p>
+    );
   }
 
   const submitting = ["creating", "opening", "verifying"].includes(paymentState);
@@ -1067,7 +1088,13 @@ function Payment() {
               )}
               <LuxeButton
                 onClick={() => void submitCodOrder()}
-                disabled={codSubmitting || submitting || paymentActionInProgress}
+                disabled={
+                  codSubmitting ||
+                  submitting ||
+                  paymentActionInProgress ||
+                  !recoveryReady ||
+                  recoveryChecking
+                }
                 className="mt-6 w-full sm:w-auto"
                 arrow
               >

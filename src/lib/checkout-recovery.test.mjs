@@ -262,14 +262,23 @@ test("confirmed Razorpay payment and COD winner recover their existing order", (
   });
 });
 
-test("UNRESOLVED blocks payment method changes even when local attempt markers are missing", () => {
-  for (const hasStartedAttempt of [false, true]) {
-    assert.equal(
-      recovery.canSwitchPaymentMethod(statusResponse("UNRESOLVED"), "cod", hasStartedAttempt)
-        .allowed,
-      false,
-    );
+test("COD remains selectable for unresolved and unavailable recovery states", () => {
+  for (const response of [
+    null,
+    statusResponse("CREATED"),
+    statusResponse("UNRESOLVED"),
+    statusResponse("MANUAL_REVIEW"),
+    statusResponse("REFUNDED"),
+    statusResponse("UNKNOWN_STATUS"),
+  ]) {
+    assert.deepEqual(recovery.canSwitchPaymentMethod(response, "cod", false), {
+      allowed: true,
+    });
   }
+  assert.deepEqual(
+    recovery.canSwitchPaymentMethod(statusResponse("COD_WON", "COD", 42), "cod", true),
+    { allowed: false, orderId: 42 },
+  );
 });
 
 test("NO_ATTEMPT and confirmed FAILED are classified as new-attempt dispositions", () => {
@@ -279,25 +288,108 @@ test("NO_ATTEMPT and confirmed FAILED are classified as new-attempt dispositions
   }
 });
 
-test("COD and Razorpay submissions without browser markers require backend NO_ATTEMPT", () => {
-  for (const paymentMethod of ["cod", "razorpay"]) {
+test("Razorpay submissions without browser markers still require backend NO_ATTEMPT", () => {
+  assert.deepEqual(
+    recovery.authorizePaymentSubmission(statusResponse("NO_ATTEMPT"), "razorpay", false),
+    { action: "retry_new_attempt" },
+  );
+  for (const response of [
+    statusResponse("CREATED"),
+    statusResponse("UNRESOLVED"),
+    statusResponse("FAILED"),
+    null,
+  ]) {
     assert.deepEqual(
-      recovery.authorizePaymentSubmission(statusResponse("NO_ATTEMPT"), paymentMethod, false),
-      { action: "retry_new_attempt" },
+      recovery.authorizePaymentSubmission(response, "razorpay", false).action,
+      "block",
+      `Razorpay must block ${response?.status ?? "a missing response"}`,
     );
-    for (const response of [
-      statusResponse("CREATED"),
-      statusResponse("UNRESOLVED"),
-      statusResponse("FAILED"),
-      null,
-    ]) {
-      assert.deepEqual(
-        recovery.authorizePaymentSubmission(response, paymentMethod, false).action,
-        "block",
-        `${paymentMethod} must block ${response?.status ?? "a missing response"}`,
-      );
-    }
   }
+});
+
+test("COD submission delegates CREATED, unresolved, unknown, and missing recovery to backend preflight", async () => {
+  const responses = [
+    statusResponse("CREATED"),
+    statusResponse("UNRESOLVED"),
+    statusResponse("UNKNOWN_STATUS"),
+  ];
+  for (const response of responses) {
+    let backendRequests = 0;
+    const result = await recovery.runCodSubmissionPreflight({
+      readStatus: async () => response,
+      onConfirmedOrder: async () => assert.fail("an unresolved response is not a confirmed winner"),
+      onRetryableStatus: async () => true,
+      submit: async (recoveryResponse) => {
+        backendRequests += 1;
+        return { recoveryResponse };
+      },
+    });
+    assert.equal(result.action, "submitted");
+    assert.equal(backendRequests, 1);
+  }
+
+  let recoveryErrors = 0;
+  let backendRequests = 0;
+  const missingRecovery = await recovery.runCodSubmissionPreflight({
+    readStatus: async () => {
+      throw new Error("browser status unavailable");
+    },
+    onRecoveryError: () => {
+      recoveryErrors += 1;
+    },
+    onConfirmedOrder: async () => assert.fail("missing status cannot confirm an order"),
+    onRetryableStatus: async () => true,
+    submit: async (recoveryResponse) => {
+      backendRequests += 1;
+      return { recoveryResponse };
+    },
+  });
+  assert.equal(missingRecovery.action, "submitted");
+  assert.equal(missingRecovery.response, null);
+  assert.equal(recoveryErrors, 1);
+  assert.equal(backendRequests, 1);
+});
+
+test("COD submission processes terminal attempts and recovers a confirmed winner without a duplicate request", async () => {
+  let retryableAttempts = 0;
+  let backendRequests = 0;
+  const failed = await recovery.runCodSubmissionPreflight({
+    readStatus: async () => statusResponse("FAILED"),
+    onConfirmedOrder: async () => assert.fail("FAILED is not a confirmed winner"),
+    onRetryableStatus: async () => {
+      retryableAttempts += 1;
+      return true;
+    },
+    submit: async () => {
+      backendRequests += 1;
+      return "created";
+    },
+  });
+  assert.equal(failed.action, "submitted");
+  assert.equal(retryableAttempts, 1);
+  assert.equal(backendRequests, 1);
+
+  for (const [status, winner] of [
+    ["COD_WON", "COD"],
+    ["AUTHORIZED", "RAZORPAY"],
+    ["CAPTURED", "RAZORPAY"],
+  ]) {
+    let recoveredOrderId = null;
+    const outcome = await recovery.runCodSubmissionPreflight({
+      readStatus: async () => statusResponse(status, winner, 85),
+      onConfirmedOrder: async (_response, orderId) => {
+        recoveredOrderId = orderId;
+      },
+      onRetryableStatus: async () => assert.fail("confirmed winners are not retryable"),
+      submit: async () => {
+        backendRequests += 1;
+        return "must not submit";
+      },
+    });
+    assert.deepEqual(outcome, { action: "recovered", orderId: 85 });
+    assert.equal(recoveredOrderId, 85);
+  }
+  assert.equal(backendRequests, 1);
 });
 
 test("markerless COD and Razorpay submissions recover backend winners", () => {
@@ -321,44 +413,107 @@ test("markerless COD and Razorpay submissions recover backend winners", () => {
   }
 });
 
-test("existing payment attempts obey explicit dispositions for each submit method", () => {
+test("existing Razorpay attempts preserve same-attempt retry behavior", () => {
   assert.deepEqual(
     recovery.authorizePaymentSubmission(statusResponse("CREATED"), "razorpay", true),
     { action: "retry_same_attempt" },
   );
-  assert.deepEqual(recovery.authorizePaymentSubmission(statusResponse("CREATED"), "cod", true), {
-    action: "block",
-    reason: "unresolved",
-  });
   assert.deepEqual(
     recovery.authorizePaymentSubmission(statusResponse("FAILED"), "razorpay", true),
     { action: "retry_new_attempt" },
   );
-  assert.deepEqual(recovery.authorizePaymentSubmission(statusResponse("FAILED"), "cod", true), {
-    action: "retry_new_attempt",
-  });
 });
 
-test("manual-review and refunded statuses block payment method changes", () => {
+test("production payment route selects COD immediately and sends unresolved recovery to its COD endpoint", () => {
+  const switchStart = paymentRouteSource.indexOf("const switchPaymentMethod");
+  const codSubmitStart = paymentRouteSource.indexOf("const submitCodOrder");
+  const switchSource = paymentRouteSource.slice(switchStart, codSubmitStart);
+  const codSelectionStart = switchSource.indexOf('if (target === "cod")');
+  const codSelectionEnd = switchSource.indexOf("setRecoveryChecking(true)");
+  const codSelectionSource = switchSource.slice(codSelectionStart, codSelectionEnd);
+
+  assert.match(codSelectionSource, /canSwitchPaymentMethod\(null,\s*target,/);
+  assert.match(codSelectionSource, /setSelectedPaymentMethod\(target\)/);
+  assert.doesNotMatch(codSelectionSource, /queryPaymentStatus/);
+  assert.match(
+    switchSource,
+    /draft\.paymentMethod === "razorpay" && Boolean\(draft\.paymentAttemptKey\)/,
+    "same-attempt Razorpay selection must require the saved attempt identity",
+  );
+  assert.ok(
+    switchSource.indexOf("setSelectedPaymentMethod(target)") <
+      switchSource.indexOf("setRecoveryChecking(true)"),
+    "COD selection must not wait for Razorpay recovery lookup",
+  );
+
+  const codSubmit = paymentRouteSource.slice(
+    codSubmitStart,
+    paymentRouteSource.indexOf("const submitting"),
+  );
+  assert.match(codSubmit, /runCodSubmissionPreflight\(/);
+  assert.match(
+    codSubmit,
+    /if \(codActionLocked\.current \|\| !draft \|\| !recoveryReady \|\| recoveryChecking\) return/,
+  );
+  assert.doesNotMatch(codSubmit, /recoveryBlocked\) return/);
+  assert.match(
+    codSubmit,
+    /readStatus:\s*\(\)\s*=>\s*queryPaymentStatus\(\s*requestDraft,\s*useLegacyCodKey,\s*codIdempotencyKey/,
+  );
+  assert.match(codSubmit, /hastonApi\.createCodOrder\(/);
+  assert.match(codSubmit, /idempotencyKey:\s*codIdempotencyKey/);
+
+  const razorpaySubmitStart = paymentRouteSource.indexOf("const submit = async");
+  const razorpaySubmitEnd = paymentRouteSource.indexOf(
+    "const Razorpay = await loadRazorpayCheckout()",
+  );
+  const razorpaySubmit = paymentRouteSource.slice(razorpaySubmitStart, razorpaySubmitEnd);
+  assert.match(
+    razorpaySubmit,
+    /authorizePaymentSubmission\(status,\s*"razorpay",\s*started\)/,
+    "Razorpay retry authorization must remain in the production submit path",
+  );
+
+  assert.match(checkoutRouteSource, /idempotencyKey:\s*identity\.idempotencyKey/);
+  assert.match(checkoutRouteSource, /window\.location\.assign\("\/payment"\)/);
+});
+
+test("Razorpay Exit releases the UI lock without changing the saved payment attempt", () => {
+  const submitStart = paymentRouteSource.indexOf("const submit = async");
+  const dismissStart = paymentRouteSource.indexOf("ondismiss: () =>", submitStart);
+  const dismissEnd = paymentRouteSource.indexOf("theme:", dismissStart);
+  const dismissSource = paymentRouteSource.slice(dismissStart, dismissEnd);
+
+  assert.match(dismissSource, /setPaymentState\("failed"\)/);
+  assert.match(dismissSource, /releasePaymentAction\(\)/);
+  assert.doesNotMatch(
+    dismissSource,
+    /saveCheckoutDraft|clearMatchingPaymentAttempt|razorpayVerify|createCodOrder/,
+    "dismissal must not alter a persisted attempt or mark it failed at the backend",
+  );
+});
+
+test("manual-review and refunded statuses allow COD selection but block starting another Razorpay attempt", () => {
   for (const [status, reason] of [
     ["MANUAL_REVIEW", "manual_review"],
     ["REFUNDED", "refunded"],
   ]) {
     assert.deepEqual(recovery.canSwitchPaymentMethod(statusResponse(status), "cod", false), {
+      allowed: true,
+    });
+    assert.deepEqual(recovery.canSwitchPaymentMethod(statusResponse(status), "razorpay", false), {
       allowed: false,
       reason,
     });
   }
 });
 
-test("SAME_ATTEMPT only retries the existing attempt and never switches payment methods", () => {
+test("SAME_ATTEMPT permits COD selection and resuming only the existing Razorpay attempt", () => {
   const status = statusResponse("CREATED");
   assert.deepEqual(recovery.decidePaymentRecovery(status), { action: "retry_same_attempt" });
-  assert.deepEqual(recovery.canSwitchPaymentMethod(status, "cod", true), {
-    allowed: false,
-    reason: "unresolved",
-  });
-  assert.deepEqual(recovery.canSwitchPaymentMethod(status, "cod", false), {
+  assert.deepEqual(recovery.canSwitchPaymentMethod(status, "cod", true), { allowed: true });
+  assert.deepEqual(recovery.canSwitchPaymentMethod(status, "razorpay", true), { allowed: true });
+  assert.deepEqual(recovery.canSwitchPaymentMethod(status, "razorpay", false), {
     allowed: false,
     reason: "unresolved",
   });
@@ -407,10 +562,7 @@ test("missing, malformed, unknown, and contradictory status responses fail close
       action: "block",
       reason: "invalid",
     });
-    assert.deepEqual(recovery.canSwitchPaymentMethod(response, "cod", false), {
-      allowed: false,
-      reason: "invalid",
-    });
+    assert.deepEqual(recovery.canSwitchPaymentMethod(response, "cod", false), { allowed: true });
   }
 });
 
