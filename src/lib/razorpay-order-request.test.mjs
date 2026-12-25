@@ -1,14 +1,26 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import test from "node:test";
 import {
   buildRazorpayOrderBody,
   InvalidRazorpayCartError,
   mapExpectedCart,
   RAZORPAY_ORDER_ENDPOINT,
+  RAZORPAY_VERIFY_ENDPOINT,
 } from "./razorpay-order-request.ts";
+
+const hastonApiSource = await readFile(new URL("./haston-api.ts", import.meta.url), "utf8");
 
 test("uses the v2 Razorpay order endpoint", () => {
   assert.equal(RAZORPAY_ORDER_ENDPOINT, "/payments/razorpay/v2/order");
+});
+
+test("uses the v2 Razorpay verification endpoint without a legacy fallback", () => {
+  assert.equal(RAZORPAY_VERIFY_ENDPOINT, "/payments/razorpay/v2/verify");
+  assert.ok(
+    hastonApiSource.includes("apiRequest<RazorpayVerifyResponse>(RAZORPAY_VERIFY_ENDPOINT,"),
+  );
+  assert.equal(hastonApiSource.includes('"/payments/razorpay/verify"'), false);
 });
 
 test("builds the complete Razorpay request body and maps variants", () => {

@@ -1,5 +1,6 @@
 import type { Product } from "@/lib/haston-data";
 import { apiRequest, resolveBackendAssetUrl } from "@/lib/api-client";
+import { RAZORPAY_VERIFY_ENDPOINT } from "./razorpay-order-request";
 
 export type BackendProduct = {
   id: number;
@@ -368,8 +369,7 @@ export const hastonApi = {
       body: JSON.stringify({ email, password }),
     }),
   adminProfile: () => apiRequest<ProfileResponse>("/auth/admin/profile"),
-  adminLogout: () =>
-    apiRequest<{ message: string }>("/auth/admin/logout", { method: "POST" }),
+  adminLogout: () => apiRequest<{ message: string }>("/auth/admin/logout", { method: "POST" }),
   customerLogin: (email: string, password: string) =>
     apiRequest<AuthResponse>("/auth/customer/login", {
       method: "POST",
@@ -428,8 +428,7 @@ export const hastonApi = {
     apiRequest<BackendWishlistResponse>(`/wishlist/items/${productId}`, {
       method: "DELETE",
     }).then(mapWishlist),
-  logout: () =>
-    apiRequest<{ message: string }>("/auth/customer/logout", { method: "POST" }),
+  logout: () => apiRequest<{ message: string }>("/auth/customer/logout", { method: "POST" }),
   createOrder: (body: {
     shippingAddress: Record<string, string>;
     billingAddress?: Record<string, string>;
@@ -485,7 +484,7 @@ export const hastonApi = {
     shippingAddress: Record<string, string>;
     billingAddress: Record<string, string>;
   }) =>
-    apiRequest<RazorpayVerifyResponse>("/payments/razorpay/verify", {
+    apiRequest<RazorpayVerifyResponse>(RAZORPAY_VERIFY_ENDPOINT, {
       method: "POST",
       body: JSON.stringify(body),
     }),
@@ -509,8 +508,7 @@ export const hastonApi = {
   adminDashboard: (period: string = "today") =>
     apiRequest<AdminDashboardData>(`/admin/dashboard?period=${period}`),
   adminProducts: () => apiRequest<AdminProduct[]>("/admin/products"),
-  adminProductById: (id: number) =>
-    apiRequest<AdminProduct>(`/admin/products/${id}`),
+  adminProductById: (id: number) => apiRequest<AdminProduct>(`/admin/products/${id}`),
   createAdminProduct: (data: Partial<AdminProduct>) =>
     apiRequest<AdminProduct>("/admin/products", {
       method: "POST",
