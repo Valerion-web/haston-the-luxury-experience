@@ -87,6 +87,69 @@ test("checkout flow recovers the existing order when the saved and current finge
   assert.equal(cleared, 0);
 });
 
+test("AUTHORIZED Razorpay winner with an order ID recovers without creating a checkout key", async () => {
+  let created = 0;
+  const result = await recovery.resolveCheckoutRecoveryFlow({
+    previousDraft: {
+      idempotencyKey: "checkout-original",
+      checkoutFingerprint: recoveryFingerprintA,
+    },
+    currentFingerprint: recoveryFingerprintA,
+    hasPreviousAttempt: true,
+    queryPaymentStatus: async () => statusResponse("AUTHORIZED", "RAZORPAY", 44),
+    readCurrentFingerprint: async () => recoveryFingerprintA,
+    createKey: () => {
+      created += 1;
+      return "checkout-new";
+    },
+  });
+
+  assert.deepEqual(result, { action: "recover_order", orderId: 44 });
+  assert.equal(created, 0);
+});
+
+test("AUTHORIZED without an order ID blocks without creating a checkout key", async () => {
+  let created = 0;
+  const result = await recovery.resolveCheckoutRecoveryFlow({
+    previousDraft: {
+      idempotencyKey: "checkout-original",
+      checkoutFingerprint: recoveryFingerprintA,
+    },
+    currentFingerprint: recoveryFingerprintA,
+    hasPreviousAttempt: true,
+    queryPaymentStatus: async () => statusResponse("AUTHORIZED", "RAZORPAY"),
+    readCurrentFingerprint: async () => recoveryFingerprintA,
+    createKey: () => {
+      created += 1;
+      return "checkout-new";
+    },
+  });
+
+  assert.equal(result.action, "block");
+  assert.equal(created, 0);
+});
+
+test("AUTHORIZED with COD as the winner blocks without creating a checkout key", async () => {
+  let created = 0;
+  const result = await recovery.resolveCheckoutRecoveryFlow({
+    previousDraft: {
+      idempotencyKey: "checkout-original",
+      checkoutFingerprint: recoveryFingerprintA,
+    },
+    currentFingerprint: recoveryFingerprintA,
+    hasPreviousAttempt: true,
+    queryPaymentStatus: async () => statusResponse("AUTHORIZED", "COD", 44),
+    readCurrentFingerprint: async () => recoveryFingerprintA,
+    createKey: () => {
+      created += 1;
+      return "checkout-new";
+    },
+  });
+
+  assert.equal(result.action, "block");
+  assert.equal(created, 0);
+});
+
 test("checkout flow does not use a recovered order for different checkout inputs", async () => {
   const result = await recovery.resolveCheckoutRecoveryFlow({
     previousDraft: {

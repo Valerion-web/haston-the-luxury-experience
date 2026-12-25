@@ -1,4 +1,5 @@
 export const RAZORPAY_ORDER_ENDPOINT = "/payments/razorpay/v2/order";
+export const RAZORPAY_VERIFY_ENDPOINT = "/payments/razorpay/v2/verify";
 
 export type ExpectedCartItem = {
   productId: number;
