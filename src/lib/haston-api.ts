@@ -1,5 +1,6 @@
 import type { Product } from "@/lib/haston-data";
-import { apiRequest, resolveBackendAssetUrl } from "@/lib/api-client";
+import { ApiError, apiRequest, resolveBackendAssetUrl } from "@/lib/api-client";
+import { isStorefrontConfig, type StorefrontConfig } from "@/lib/storefront-config";
 import { RAZORPAY_VERIFY_ENDPOINT } from "./razorpay-order-request";
 
 export type BackendProduct = {
@@ -358,6 +359,13 @@ const mapWishlist = (wishlist: BackendWishlistResponse): WishlistResponse => ({
   })),
 });
 export const hastonApi = {
+  storefrontConfig: async (): Promise<StorefrontConfig> => {
+    const config = await apiRequest<unknown>("/storefront/config");
+    if (!isStorefrontConfig(config)) {
+      throw new ApiError("Invalid storefront configuration response.", 200, config);
+    }
+    return config;
+  },
   login: (email: string, password: string) =>
     apiRequest<AuthResponse>("/auth/login", {
       method: "POST",

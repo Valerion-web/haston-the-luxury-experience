@@ -6,7 +6,7 @@ const items = [
   { icon: RefreshCw, title: "5-day returns", sub: "Free & effortless" },
   { icon: ShieldCheck, title: "Ethically made" },
   { icon: Sparkles, title: "Lifetime alterations" },
-  { icon: ShieldCheck, title: "Secure payments", sub: "Razorpay · Visa · UPI · COD" },
+  { icon: ShieldCheck, title: "Secure payments" },
   { icon: Truck, title: "Reliable delivery" },
 ];
 
