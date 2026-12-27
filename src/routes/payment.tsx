@@ -17,6 +17,11 @@ import {
   type RazorpayPaymentStatusResponse,
 } from "@/lib/haston-api";
 import { ApiError, apiRequest } from "@/lib/api-client";
+import {
+  isCodAvailable,
+  paymentMethodAfterStorefrontConfigRefresh,
+  submitCodIfAvailable,
+} from "@/lib/storefront-config";
 import { loadRazorpayCheckout } from "@/lib/payment/razorpay-loader";
 import {
   buildRazorpayOrderBody,
@@ -111,6 +116,35 @@ function Payment() {
     queryFn: () => hastonApi.validateCheckout(couponCode),
     enabled: Boolean(draft) && !invalidCouponDraft && !draft?.paymentRecoveryState && items.length > 0,
   });
+  const storefrontConfigQuery = useQuery({
+    queryKey: ["haston", "storefront-config"],
+    queryFn: hastonApi.storefrontConfig,
+    refetchInterval: 30_000,
+    refetchIntervalInBackground: true,
+  });
+  const codAvailable = isCodAvailable(storefrontConfigQuery.data, {
+    isFetching: storefrontConfigQuery.isFetching,
+    isError: storefrontConfigQuery.isError,
+  });
+
+  useEffect(() => {
+    const nextPaymentMethod = paymentMethodAfterStorefrontConfigRefresh(
+      selectedPaymentMethod,
+      storefrontConfigQuery.data,
+      {
+        isFetching: storefrontConfigQuery.isFetching,
+        isError: storefrontConfigQuery.isError,
+      },
+    );
+    if (nextPaymentMethod !== selectedPaymentMethod) {
+      setSelectedPaymentMethod(nextPaymentMethod);
+    }
+  }, [
+    selectedPaymentMethod,
+    storefrontConfigQuery.data,
+    storefrontConfigQuery.isFetching,
+    storefrontConfigQuery.isError,
+  ]);
 
   useEffect(() => {
     const checkoutDraft = readCheckoutDraft();
@@ -365,6 +399,7 @@ function Payment() {
   const switchPaymentMethod = async (target: CheckoutPaymentMethod) => {
     if (!draft || target === selectedPaymentMethod || recoveryChecking) return;
     if (target === "cod") {
+      if (!codAvailable) return;
       const permission = canSwitchPaymentMethod(null, target, false);
       if (permission.allowed) {
         setSelectedPaymentMethod(target);
@@ -429,6 +464,10 @@ function Payment() {
       draft?.idempotencyKey || "uninitialized",
       async () => {
         if (codActionLocked.current || !draft || !recoveryReady || recoveryChecking) return;
+        if (!codAvailable) {
+          if (!storefrontConfigQuery.isFetching) setSelectedPaymentMethod("razorpay");
+          return;
+        }
         codActionLocked.current = true;
         setCodSubmitting(true);
         setCodError("");
@@ -491,21 +530,32 @@ function Payment() {
                 color: item.variant?.color ?? "",
                 quantity: item.quantity,
               }));
-              requestDraft = {
-                ...requestDraft,
-                codRequestStarted: true,
-                paymentRecoveryState: undefined,
-              };
-              saveCheckoutDraft(requestDraft);
-              setDraft(requestDraft);
-              requestStarted = true;
-              const result = await hastonApi.createCodOrder({
-                idempotencyKey: codIdempotencyKey,
-                items: codItems,
-                shippingAddress: requestDraft.shippingAddress || {},
-                billingAddress: requestDraft.billingAddress || requestDraft.shippingAddress || {},
-                ...(couponCode ? { couponCode } : {}),
-              });
+              const submission = await submitCodIfAvailable(
+                () => storefrontConfigQuery.refetch(),
+                async () => {
+                  requestDraft = {
+                    ...requestDraft,
+                    codRequestStarted: true,
+                    paymentRecoveryState: undefined,
+                  };
+                  saveCheckoutDraft(requestDraft);
+                  setDraft(requestDraft);
+                  requestStarted = true;
+                  return hastonApi.createCodOrder({
+                    idempotencyKey: codIdempotencyKey,
+                    items: codItems,
+                    shippingAddress: requestDraft.shippingAddress || {},
+                    billingAddress:
+                      requestDraft.billingAddress || requestDraft.shippingAddress || {},
+                    ...(couponCode ? { couponCode } : {}),
+                  });
+                },
+              );
+              if (!submission.allowed) {
+                setSelectedPaymentMethod("razorpay");
+                throw new Error("Cash on delivery is currently unavailable. Please use Razorpay.");
+              }
+              const result = submission.result;
               if (
                 result.success !== true ||
                 !Number.isSafeInteger(result.orderId) ||
@@ -976,27 +1026,31 @@ function Payment() {
                 </span>
               </span>
             </label>
-            <label
-              className={`flex cursor-pointer items-start gap-3 rounded-md border p-4 transition-colors ${
-                selectedPaymentMethod === "cod" ? "border-primary bg-secondary/30" : "border-border"
-              } ${paymentMethodLocked ? "cursor-not-allowed opacity-70" : "hover:border-primary"}`}
-            >
-              <input
-                type="radio"
-                name="checkout-payment-method"
-                value="cod"
-                checked={selectedPaymentMethod === "cod"}
-                onChange={() => void switchPaymentMethod("cod")}
-                disabled={paymentMethodLocked || !recoveryReady || recoveryChecking}
-                className="mt-1 accent-primary"
-              />
-              <span>
-                <span className="block text-sm font-medium">Option B: Cash on Delivery</span>
-                <span className="mt-1 block text-xs leading-5 text-muted-foreground">
-                  Payment is collected on delivery. COD is subject to order eligibility and is available only for payable totals below ₹50,000.
+            {codAvailable && (
+              <label
+                className={`flex cursor-pointer items-start gap-3 rounded-md border p-4 transition-colors ${
+                  selectedPaymentMethod === "cod"
+                    ? "border-primary bg-secondary/30"
+                    : "border-border"
+                } ${paymentMethodLocked ? "cursor-not-allowed opacity-70" : "hover:border-primary"}`}
+              >
+                <input
+                  type="radio"
+                  name="checkout-payment-method"
+                  value="cod"
+                  checked={selectedPaymentMethod === "cod"}
+                  onChange={() => void switchPaymentMethod("cod")}
+                  disabled={paymentMethodLocked || !recoveryReady || recoveryChecking}
+                  className="mt-1 accent-primary"
+                />
+                <span>
+                  <span className="block text-sm font-medium">Option B: Cash on Delivery</span>
+                  <span className="mt-1 block text-xs leading-5 text-muted-foreground">
+                    Payment is collected on delivery. COD is subject to order eligibility and is available only for payable totals below ₹50,000.
+                  </span>
                 </span>
-              </span>
-            </label>
+              </label>
+            )}
           </fieldset>
           {recoveryMessage && (
             <p
@@ -1016,7 +1070,11 @@ function Payment() {
             </LuxeButton>
           )}
 
-          {selectedPaymentMethod === "razorpay" ? (
+          {selectedPaymentMethod === "cod" && storefrontConfigQuery.isFetching ? (
+            <p role="status" className="mt-6 text-sm text-muted-foreground">
+              Checking cash-on-delivery availability...
+            </p>
+          ) : selectedPaymentMethod === "razorpay" || !codAvailable ? (
             <>
               <div className="mt-6 rounded-md border border-border p-6">
                 <div className="flex items-start gap-4">
